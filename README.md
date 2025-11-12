@@ -1,6 +1,7 @@
 # Thalamus
 
-**Thalamus** — библиотека для построения RAG-ассистентов: подготовка корпуса (парсинг/чанкинг — опционально), индексация в векторные хранилища, поиск (retrieval), OpenAI-совместимый LLM-клиент и готовые пайплайны (RAG/ingest). Библиотека **нейтральна к домену** и не тянет зависимости без явного запроса через extras
+**Thalamus** — библиотека для построения RAG-ассистентов: подготовка корпуса (парсинг/чанкинг — опционально), индексация в векторные хранилища, поиск (retrieval), OpenAI-совместимый LLM-клиент и готовые пайплайны (RAG/ingest); универсальный графовый слой для хранения отношений между сущностями знаний (Asset/Model/Document/Site).
+Библиотека **нейтральна к домену** и не тянет тяжелые зависимости без явного запроса (через extras)
 
 ---
 
@@ -13,43 +14,51 @@
 * **LLM:** OpenAI-совместимый клиент (sync + streaming), аккуратный тримминг диалогового контекста
 * **Пайплайны:** `RAGPipeline` (retrieve -> LLM), `IngestPipeline` (корпус -> embeddings -> vector store)
 * **Сессии:** `SessionManager` с явным `start/stop_cleanup`, безопасный для чужих event-loop’ов
+* Граф знаний: универсальные типы/связи (профиль graph/profiles/core.yml), адаптеры Memory и Parquet
 
 ---
 
 ## Установка
 
-Минимум (LLM-клиент и утилиты):
+Минимальный набор (ядро: HTTP/LLM-клиент, утилиты):
 
 ```bash
 pip install -e .
 ```
 
-Retrieval (эмбеддинги, без конкретного стора):
+Обработка документов (парсинг/OCR/чанкинг):
+```bash
+pip install -e ".[processing]"
+```
 
+Retrieval (эмбеддинги, без конкретного стора):
 ```bash
 pip install -e ".[retrieval]"
 ```
 
-С Chroma:
-
+Реранкер:
 ```bash
-pip install -e ".[retrieval,chroma]"
+pip install -e ".[reranker]"
 ```
 
-Полный стек для локальной подготовки корпуса + Chroma:
-
+Конкретные стора:
 ```bash
-pip install -e ".[full]"
+pip install -e ".[chroma]"     # Chroma
+pip install -e ".[qdrant]"     # Qdrant
+pip install -e ".[weaviate]"   # Weaviate
 ```
 
-Доступные extras:
+Графовый слой (Parquet + YAML-профили):
+```bash
+pip install -e ".[graph]"
+```
 
-* `processing` — парсинг/нормализация/ocr/разметка;
-* `retrieval` — sentence-transformers + numpy + tqdm;
-* `reranker` — CrossEncoder (sentence-transformers);
-* `chroma` | `qdrant` | `weaviate` — конкретные векторные сторы;
-* `vectorstores` — мета-набор: `chroma + qdrant + weaviate`;
-* `full` — мета-набор: `processing + retrieval + reranker + chroma`
+Сводные наборы:
+```bash
+pip install -e ".[vectorstores]"   # chroma + qdrant + weaviate
+pip install -e ".[full]"           # локальная подготовка корпуса + retrieval + chroma + граф
+pip install -e ".[dev]"            # инструменты разработчика
+```
 
 > Torch **не** включен в зависимости: выберите нужный билд (CPU/GPU/CUDA/Metal) под вашу среду
 
@@ -222,7 +231,6 @@ rag = RAGPipeline(retriever=retriever, llm=llm, prompt_builder=prompt_builder, m
 
 * sessions
 * stores
-* graph (после разработки)
 
 Запуск:
 

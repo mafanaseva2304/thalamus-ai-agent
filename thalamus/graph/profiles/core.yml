@@ -1,0 +1,50 @@
+# профиль типов и связей для thalamus.graph
+# доменные роли (PAK, Installation ...) —> props.kind у Node(type="Asset")
+
+nodes:
+  - Asset
+  - Model
+  - Document
+  - Site
+
+relations:
+  # иерархия/раскладка оборудования
+  - name: PART_OF        # Asset -> Asset (иерархия/вложенность)
+    dir: out
+    src: Asset
+    dst: Asset
+
+  # привязка актива к площадке/цеху/участку
+  - name: LOCATED_AT     # Asset -> Site
+    dir: out
+    src: Asset
+    dst: Site
+
+  # какой моделью (устройством) пользуется актив
+  - name: USES           # Asset -> Model
+    dir: out
+    src: Asset
+    dst: Model
+
+  # документация (как к активу, так и к модели)
+  - name: DESCRIBED_BY   # (Asset|Model) -> Document
+    dir: out
+    src: "*"
+    dst: Document
+
+  # связи между документами
+  - name: SUPERSEDES     # Document -> Document (новая версия заменяет старую)
+    dir: out
+    src: Document
+    dst: Document
+
+  - name: TRANSLATES     # Document -> Document (перевод/локаль)
+    dir: out
+    src: Document
+    dst: Document
+
+  # произвольные ссылки между сущностями (слабая связь)
+  - name: REFERS_TO
+    dir: out
+    src: "*"
+    dst: "*"

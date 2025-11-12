@@ -3,6 +3,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import List, Dict, Optional, Tuple
 
+#TODO: добавить типы для изображений, формул...
+
 class ChunkType(str, Enum):
     TEXT = "TEXT"
     TABLE = "TABLE"
