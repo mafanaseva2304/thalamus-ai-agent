@@ -51,8 +51,51 @@ chroma = ["chromadb>=0.5.5"]
 qdrant = ["qdrant-client>=1.9"]
 weaviate = ["weaviate-client>=4.6"]
 
-vectorstores = ["thalamus[chroma,qdrant,weaviate]"]
-full = ["thalamus[processing,retrieval,reranker,chroma]"]
+# граф (Parquet backend + YAML-профили)
+graph = [
+  "pandas>=2.0",
+  "pyarrow>=14.0.0",
+  #альтернатива: "fastparquet>=2024.2.0",
+  "filelock>=3.13",
+  "PyYAML>=6.0",
+]
+
+#сводные наборы
+vectorstores = [
+  "chromadb>=0.5.5",
+  "qdrant-client>=1.9",
+  "weaviate-client>=4.6",
+]
+
+full = [
+  # processing
+  "python-docx>=1.0",
+  "pymupdf>=1.24",
+  "pdfplumber>=0.11",
+  "pytesseract>=0.3.10",
+  "ocrmypdf>=15.0.0",
+  "Pillow>=10.0.0",
+  "razdel>=0.5.0",
+  "unidecode>=1.3",
+  "rapidfuzz>=3.9",
+  "pandas>=2.0",
+  "pyarrow>=14.0.0",
+  "docling>=2.0.0",
+
+  # retrieval/reranker
+  "sentence-transformers>=3.0",
+  "numpy>=1.26",
+  "tqdm>=4.66",
+
+  # vectorstores
+  "chromadb>=0.5.5",
+  "qdrant-client>=1.9",
+  "weaviate-client>=4.6",
+
+  # graph
+  "filelock>=3.13",
+  "PyYAML>=6.0",
+]
 
 # Инструменты разработки
 dev = [
@@ -70,6 +113,10 @@ dev = [
 where = ["."]
 include = ["thalamus*"]
 
+# вкл YAML в пакет
+[tool.setuptools.package-data]
+"thalamus.graph" = ["profiles/*.yml"]
+
 [tool.pytest.ini_options]
 addopts = "-q"
 pythonpath = ["."]
@@ -84,6 +131,4 @@ ignore = ["E501"]
 line-length = 100
 target-version = ["py310"]
 
-[project.urls]
-Repository = "https://example.com/your-git-repo"
-Issues = "https://example.com/your-git-repo/issues"
+
