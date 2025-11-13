@@ -16,6 +16,15 @@ except Exception:
 from ..schema import Node, Edge
 from ..interfaces import GraphStore, GraphQuery, Step, PathSpec
 from ..ids import canonize_id
+import os
+
+def _enforce() -> bool:
+    # читает при каждом вызове
+    return os.getenv("THALAMUS_GRAPH_ENFORCE") == "1"
+try:
+    from ..profile import assert_allowed_edge
+except Exception:
+    def assert_allowed_edge(**_): ...
 
 NODES_FILE = "nodes.parquet"
 EDGES_FILE = "edges.parquet"
@@ -84,10 +93,19 @@ class ParquetGraph(GraphStore, GraphQuery):
         self._save_nodes(nodes)
 
     def upsert_edge(self, edge: Edge) -> None:
+        if _enforce():
+            assert_allowed_edge(
+                rel=edge.rel,
+                src_type=edge.src_type,
+                dst_type=edge.dst_type,
+                direction="out",
+            )
+        
         st = edge.src_type
         si = canonize_id(edge.src_id) if st in ("Asset","Site") else edge.src_id
         dt = edge.dst_type
         di = canonize_id(edge.dst_id) if dt in ("Asset","Site") else edge.dst_id
+
         edges = self._load_edges()
         props_json = json.dumps(edge.props or {}, ensure_ascii=False)
         mask = (
@@ -150,22 +168,22 @@ class ParquetGraph(GraphStore, GraphQuery):
 
     #GraphQuery
     def neighbors(self, src_type: str, rel: str,
-                  src_ids: Sequence[str], dst_type: Optional[str]=None,
-                  direction: str="out") -> List[str]:
+                src_ids: Sequence[str], dst_type: Optional[str]=None,
+                direction: str="out") -> List[str]:
         edges = self._load_edges()
-        any_type = (dst_type is None) or (dst_type == "*")
         src_ids = list(src_ids)
+
         if direction == "out":
             mask = (edges["src_type"] == src_type) & (edges["rel"] == rel) & (edges["src_id"].isin(src_ids))
-            if any_type:
+            if dst_type and dst_type != "*":
                 mask &= (edges["dst_type"] == dst_type)
             vals = list(edges.loc[mask, "dst_id"].astype(str).values)
         else:
             mask = (edges["dst_type"] == src_type) & (edges["rel"] == rel) & (edges["dst_id"].isin(src_ids))
-            if any_type:
+            if dst_type and dst_type != "*":
                 mask &= (edges["src_type"] == dst_type)
             vals = list(edges.loc[mask, "src_id"].astype(str).values)
-        # uniq, preserve order
+
         seen, out = set(), []
         for v in vals:
             if v not in seen:

@@ -3,6 +3,15 @@ from dataclasses import dataclass, field
 from typing import Dict, Any, Iterable, Optional, Sequence, List, Tuple
 from ..schema import Node, Edge
 from ..interfaces import GraphStore, GraphQuery, Step, PathSpec
+import os
+
+def _enforce() -> bool:
+    # читать при каждом вызове
+    return os.getenv("THALAMUS_GRAPH_ENFORCE") == "1"
+try:
+    from ..profile import assert_allowed_edge
+except Exception:
+    def assert_allowed_edge(**_): ...
 
 @dataclass
 class MemoryGraphStore(GraphStore, GraphQuery):
@@ -17,6 +26,8 @@ class MemoryGraphStore(GraphStore, GraphQuery):
         self._nodes[key] = props
 
     def upsert_edge(self, edge: Edge) -> None:
+        if _enforce():
+            assert_allowed_edge(rel=edge.rel, src_type=edge.src_type, dst_type=edge.dst_type, direction="out")
         key = (edge.src_type, edge.src_id, edge.rel, edge.dst_type, edge.dst_id)
         props = dict(self._edges.get(key, {}))
         props.update(edge.props or {})

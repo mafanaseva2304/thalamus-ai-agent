@@ -19,6 +19,33 @@ relations:
   - {name: REFERS_TO,    dir: out, src: "*",      dst: "*"}
 ```
 
-# Расширение профиля
-Создайте свой YAML (например, docs/graph/refinery.yml) и добавьте новые nodes/relations
-Рекомендуется доменную специфику держать в props.kind у Node(type="Asset")
+## Как активировать профиль
+* Способ 1 (через ENV):
+```bash
+export THALAMUS_GRAPH_PROFILE=/abs/path/to/your.yml
+export THALAMUS_GRAPH_ENFORCE=1  # включить строгую проверку
+```
+
+* Способ 2 (в коде):
+```python
+from thalamus.graph.profile import load_profile_from_path, set_active_profile
+set_active_profile(load_profile_from_path("docs/graph/refinery.yml"))
+```
+
+## Как расширить профиль проекта
+Создайте `your.yml`, например:
+```yaml
+nodes:
+  - Asset
+  - Model
+  - Document
+  - Site
+  - Supplier
+
+relations:
+  - {name: USES,         dir: out, src: Asset,    dst: Model}
+  - {name: DESCRIBED_BY, dir: out, src: Asset,    dst: Document}
+  - {name: DESCRIBED_BY, dir: out, src: Model,    dst: Document}
+  - {name: PROVIDED_BY,  dir: out, src: Model,    dst: Supplier}
+```
+!Если включен ENFORCE, любые ребра вне списка вызовут ValueError
