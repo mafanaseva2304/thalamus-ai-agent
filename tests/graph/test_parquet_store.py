@@ -1,5 +1,5 @@
 import pytest
-pa = pytest.importorskip("pyarrow")
+pytest.importorskip("pyarrow")  # пропускаем, если нет pyarrow
 from pathlib import Path
 
 from thalamus.graph.adapters import ParquetGraph
@@ -14,7 +14,7 @@ def test_parquet_upsert_merge_and_canonize(tmp_path: Path):
     g.upsert_node(Node("Asset","GFU2_PAK01", {"k2":2}))  # мердж в тот же узел после канонизации
     assets = list(g.iter_nodes("Asset"))
     assert len(assets) == 1
-    assert assets[0].id == "GFU2PAK01"  # дефисы/нижние подчеркивания выкинуты
+    assert assets[0].id == "GFU2PAK01"  # дефисы/нижние подчёркивания выкинуты
     assert assets[0].props == {"k1":1, "k2":2}
 
     # Model/Document не канонизируются (оставляем как есть)
@@ -40,6 +40,10 @@ def test_parquet_neighbors_and_traverse(tmp_path: Path):
 
     in_assets = g.neighbors("Model","USES",["M1"], dst_type="Asset", direction="in")
     assert in_assets == ["A1"]
+
+    # вайлдкард
+    any_out = g.neighbors("Asset","USES",["A1"], dst_type="*", direction="out")
+    assert any_out == ["M1"]
 
     path = PathSpec("Asset", [Step("USES","out","Model"), Step("DESCRIBED_BY","out","Document")])
     assert g.traverse(["A1"], path) == ["D1"]

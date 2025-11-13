@@ -1,0 +1,23 @@
+nodes:
+  - Asset
+  - Model
+  - Document
+  - Site
+
+relations:
+  # структурные
+  - {name: PART_OF,      dir: out, src: Asset,    dst: Asset}
+  - {name: LOCATED_AT,   dir: out, src: Asset,    dst: Site}
+
+  # функциональные
+  - {name: USES,         dir: out, src: Asset,    dst: Model}
+
+  # документы (разрешаем как с Asset, так и с Model)
+  - {name: DESCRIBED_BY, dir: out, src: "*",      dst: Document}
+
+  # версионность/локализация
+  - {name: SUPERSEDES,   dir: out, src: Document, dst: Document}
+  - {name: TRANSLATES,   dir: out, src: Document, dst: Document}
+
+  # ссылочные отношения общего вида
+  - {name: REFERS_TO,    dir: out, src: "*",      dst: "*"}

@@ -1,22 +1,28 @@
+# Концепции
+
 ## Сущности и связи
 
-- **Node**: `type: str`, `id: str`, `props: dict`
-  - базовые типы: `Asset`, `Model`, `Document`, `Site`
-  - доменные роли — в `props.kind` (напр., `{"kind":"PAK"}`)
-- **Edge**: `src(type,id)` `-[rel]->` `dst(type,id)` + `props`
+- **Node**: `(type, id, props)` — минимальная единица хранения
+  - Базовые типы по умолчанию: `Asset`, `Model`, `Document`, `Site`
+  - Доменные роли можно задавать в `props` (например, `{"kind":"PAK"}`)
+- **Edge**: `src(type,id) -[rel]-> dst(type,id)` + `props`
 
-## Профили (profiles/core.yml)
-Профиль задает допустимые типы и связи: `USES`, `DESCRIBED_BY`, `PART_OF`, `LOCATED_AT`, `SUPERSEDES`, `TRANSLATES`, `REFERS_TO`.
-Проект может расширять/заменять профиль своим YAML
+## Профиль (schema-профили)
+YAML-профиль определяет:
+- список допустимых типов узлов `nodes: [...]`;
+- список разрешенных отношений `relations: [{name, dir, src, dst}]`,
+  где `dir` — «out» означает `src -[name]-> dst` (напрямую), `src`/`dst` могут быть `"*"`
+
+### Энфорсмент
+Если выставить `THALAMUS_GRAPH_ENFORCE=1`, то при вызове `upsert_edge(...)` библиотека проверит, что отношение разрешено профилем. Иначе `ValueError`
 
 ## Путь/DSL
-- **Step**: `(rel, direction, type_filter?)`
-- **PathSpec**: `seed_type + [steps...]`
-- `traverse(seed_ids, PathSpec)` возвращает список ID на конце пути
-
-## Пример “документы актива через модель”:
-```Asset -(USES)-> Model -(DESCRIBED_BY)-> Document``` 
+- **Step**: `(rel, direction, type_filter?)` — один шаг обхода по ребрам
+- **PathSpec**: `seed_type + [steps...]` — композиция шагов
+- `traverse(seed_ids, PathSpec)` возвращает список конечных ID, достигнутых с заданным путем
+- `neighbors(..., dst_type=None|"*")` — вайлдкард означает «без фильтра типа»
 
 ## Канонизация ID
-Для `Asset`/`Site` по умолчанию: верхний регистр и только `A-Z0-9`. Стратегию можно заменить (см. `thalamus.graph.ids`)
+По умолчанию для `Asset`/`Site`: верхний регистр и только `A-Z0-9` 
+**Можно переопределить** через `set_canon_strategy`
 
