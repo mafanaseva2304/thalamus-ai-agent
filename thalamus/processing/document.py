@@ -2,10 +2,10 @@ from __future__ import annotations
 import re, json, subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Sequence
 
 from ..config.settings import settings
-from ..docio.readers import get_readers
+from ..docio.readers import get_readers, Reader
 from ..docio.normalize.cleaners import remove_headers_footers, dehyphenate, normalize_spaces
 from ..docio.normalize.text_norm import normalize_text
 from ..docio.chunk.chunkers import sectionize, chunkize
@@ -35,6 +35,7 @@ def _rebuild_blocks_from_pages(pages_order: List[int], pages_texts: List[str]) -
 def process_document(
     path: str,
     *,
+    readers: Sequence[Reader] | None = None,
     reader_order: str = "docling_then_fitz",
     pre_ocr: bool = False,
     out_folder: str | None = None,
@@ -65,9 +66,15 @@ def process_document(
             # тихо продолжаем без pre-OCR
             pass
 
-    readers = get_readers(order=reader_order)
+    # если явно передан список readers — используем его и только его
+    # иначе цепочка по настройкам Thalamus (get_readers)
+    if readers is not None:
+        readers_chain: List[Reader] = list(readers)
+    else:
+        readers_chain = get_readers(order=reader_order)
+
     result: ParseResult | None = None
-    for r in readers:
+    for r in readers_chain:
         if r.can_handle(src_for_parse):
             result = r.parse(src_for_parse)
             if result: break
@@ -115,6 +122,7 @@ def process_document(
         },
         "generated_at": datetime.now().isoformat(),
         "base_meta": base_meta or {},
+        "readers_override": [getattr(r, "name", r.__class__.__name__) for r in readers_chain],
     }
     (out_dir / "config.json").write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8"
