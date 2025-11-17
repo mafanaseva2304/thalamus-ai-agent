@@ -1,26 +1,17 @@
-# Нормализация текста
 
-Модуль `thalamus.docio.normalize` включает:
+# Нормализация текста (`thalamus.docio.normalize`)
 
-- `cleaners.py`
-  - `remove_headers_footers(pages: List[str]) -> List[str]` — удаляет повторяющиеся колонтитулы, опираясь на `settings.HEADER_FOOTER_HINTS`
-  - `dehyphenate(text: str) -> str` — склейка переносов `"-\n"`, выравнивание хвостовых пробелов
-  - `normalize_spaces(text: str) -> str` — схлопывание пробелов/пустых строк
+### `cleaners.py`
+- `remove_headers_footers(pages: List[str]) -> List[str]`  
+  Удаляет повторяющиеся колонтитулы (верх/низ) на основе частоты и подсказок из `settings.HEADER_FOOTER_HINTS` 
+  Работает **только если** `CLEAN_HEADERS_FOOTERS=True` **и** `HEADER_FOOTER_HINTS` непустой
+- `dehyphenate(text: str) -> str` — склейка переносов `"-\n"` и чистка хвостовых пробелов.
+- `normalize_spaces(text: str) -> str` — схлопывание множественных пробелов и пустых строк
 
-- `text_norm.py`
-  - `unify_lookalikes(text: str) -> str` — маппинг визуально похожих символов (°C/CO₂ и пр.)
-  - `normalize_units(text: str) -> str` — унификация единиц измерений
-  - `normalize_text(text: str) -> str` — композиция нормализаций (см. код)
+### `text_norm.py`
+- `unify_lookalikes(text: str) -> str` — замены визуально похожих символов (напр., `оС` → `°C`, `СО2` → `CO2`)
+- `normalize_units(text: str) -> str` — унификация единиц (например, `град. C` → `°C`)
+- `normalize_text(text: str) -> str` — композиция из двух шагов выше
 
-Обычно нормализация вызывается в пайплайне сборки абзацев (см. `processing.document._rebuild_blocks_from_pages`)
-
-## Пример
-
-```python
-from thalamus.docio.normalize.cleaners import remove_headers_footers, dehyphenate, normalize_spaces
-from thalamus.docio.normalize.text_norm import normalize_text
-
-txt = "Со-\nпли  \n\n  и   текст"
-txt = normalize_spaces(dehyphenate(txt))
-txt = normalize_text(txt)
-```
+Обычно нормализация вызывается внутри пайплайна при сборке абзацев:  
+см. `thalamus.processing.document._rebuild_blocks_from_pages`

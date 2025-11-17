@@ -2,7 +2,7 @@ from __future__ import annotations
 import re, json, subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Sequence
+from typing import Dict, List, Sequence, Optional
 
 from ..config.settings import settings
 from ..docio.readers import get_readers, Reader
@@ -12,11 +12,14 @@ from ..docio.chunk.chunkers import sectionize, chunkize
 from ..docio.writers.writers import write_markdown, write_chunks_jsonl, write_tables
 from ..schemas.doc import TextBlock, ParseResult
 
-_HEADING_RE = [re.compile(p, re.IGNORECASE) for p in settings.HEADING_PATTERNS]
-
 def _looks_like_heading(line: str) -> bool:
+    if not settings.USE_HEADINGS:
+        return False
     s = (line or "").strip()
-    return bool(s and any(r.match(s) for r in _HEADING_RE))
+    patterns = settings.HEADING_PATTERNS or []
+    return bool(
+        s and any(re.compile(p, re.IGNORECASE).match(s) for p in patterns)
+    )
 
 def slugify(name: str) -> str:
     name = re.sub(r"[^a-zA-Z0-9_.\\-]+", "_", name)
@@ -40,6 +43,8 @@ def process_document(
     pre_ocr: bool = False,
     out_folder: str | None = None,
     base_meta: Dict | None = None,
+    chunk_strategy: Optional[str] = None,          # "fixed" | "recursive" | "semantic"
+    chunk_params: Optional[Dict] = None,           # dict с параметрами под стратегию
 ) -> Path:
     """
     Универсальная обработка одного документа
@@ -80,21 +85,27 @@ def process_document(
             if result: break
     if not result:
         raise RuntimeError(f"Failed to parse: {p}")
-
+    
+    # собрать постраничные абзацы
     pages_idx: Dict[int, List[str]] = {}
     for b in result.text_blocks:
         pages_idx.setdefault(b.page, []).append(b.text)
     pages_order = sorted(pages_idx)
-    pages_texts = ["\n".join(pages_idx[i]) for i in pages_order]
-    pages_texts = remove_headers_footers(pages_texts)
+    pages_texts = ["\n\n".join(pages_idx[i]) for i in pages_order]
 
+    # чистка колонтитулов — только если включено и задано хотя бы что-то
+    if settings.CLEAN_HEADERS_FOOTERS and settings.HEADER_FOOTER_HINTS:
+        pages_texts = remove_headers_footers(pages_texts)
+    
+    # нормализация -> блоки
     blocks_clean = _rebuild_blocks_from_pages(pages_order, pages_texts)
-
+    # пометить заголовки, если включено
     for b in blocks_clean:
         b.is_heading = _looks_like_heading(b.text)
 
     blocks_struct = sectionize(blocks_clean)
 
+    # общая мета
     common_meta = {
         "doc_title": p.stem,
         "lang": base_meta.get("lang") if base_meta else None,
@@ -102,13 +113,21 @@ def process_document(
         "doc_slug": doc_slug,
     } | (base_meta or {})
 
-    chunks = chunkize(blocks_struct, base_meta=common_meta)
+    # чанки через роутер
+    chunks = chunkize(
+        blocks_struct,
+        base_meta=common_meta,
+        strategy=chunk_strategy,       # None -> возьмет из settings.CHUNK_STRATEGY
+        params=chunk_params            # None -> параметры из settings для выбранной стратегии
+    )
+
     tables = result.tables or []
 
     write_markdown(out_dir, chunks)
     write_chunks_jsonl(out_dir, chunks)
     write_tables(out_dir, tables)
 
+    # манифест
     manifest = {
         "source_path": str(p.resolve()),
         "doc_slug": doc_slug,
@@ -116,9 +135,8 @@ def process_document(
         "pre_ocr": pre_ocr,
         "out_folder": out_folder,
         "chunking": {
-            "min_words": settings.MIN_WORDS_PER_CHUNK,
-            "max_words": settings.MAX_WORDS_PER_CHUNK,
-            "overlap_sentences": settings.CHUNK_OVERLAP_SENTENCES,
+            "strategy": (chunk_strategy or settings.CHUNK_STRATEGY),
+            "params": chunk_params or {},
         },
         "generated_at": datetime.now().isoformat(),
         "base_meta": base_meta or {},
