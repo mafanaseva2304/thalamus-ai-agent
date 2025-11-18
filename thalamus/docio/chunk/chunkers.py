@@ -9,10 +9,12 @@ from .strategies import Chunker, FixedSizeChunker, RecursiveChunker, SemanticChu
 
 #разметка иерархии секций
 _HEAD_NUM_RE = re.compile(r"^\s*(\d+(?:\.\d+)*)")
+_MD_HASH_RE  = re.compile(r"^\s*#{1,6}\s*")
 
 def sectionize(blocks: List[TextBlock]) -> List[TextBlock]:
     """
     формирует section_path на основе числовых заголовков "1", "1.1", ...
+    в path кладет очищенные заголовки без "#"
     не изменяет исходные блоки - возвращает новые экземпляры
     если заголовок без нумерации — добавляем его в текущий путь как новый уровень
     """
@@ -20,13 +22,14 @@ def sectionize(blocks: List[TextBlock]) -> List[TextBlock]:
     out: List[TextBlock] = []
     for b in blocks:
         if b.is_heading:
-            m = _HEAD_NUM_RE.match(b.text)
+            m = _HEAD_NUM_RE.match(b.text or "")
             if m:
                 level = m.group(1).count(".") + 1
                 if len(path) >= level:
                     path = path[:level - 1]
             # и для нумерованных, и для обычных заголовков фиксирует текст в path
-            path.append((b.text or "").strip())
+            clean_title = _MD_HASH_RE.sub("", (b.text or "")).strip()
+            path.append(clean_title)
         out.append(replace(b, section_path=path[:]))
     return out
 
