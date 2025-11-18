@@ -24,6 +24,15 @@ class DoclingReader(Reader):
             conv_res = conv.convert(path)
             doc = conv_res.document
 
+            # TODO: через doc.export_to_markdown(), теряются все структурированные сущности (figures, formulas, layout)
+            # Для мультимодальной системы нужно:
+            #   - пройтись по doc.sections / doc.elements,
+            #   - собрать:
+            #       * TextBlock с page, is_heading, section-path (если есть),
+            #       * ImageBlock с page, caption, bbox, file_ref,
+            #       * FormulaBlock с page, latex/MathML, inline/display, bbox,
+            #       * TableBlock (как сейчас, но синхронизировать с текстом).
+
             md: str = doc.export_to_markdown() or ""
             text_blocks: List[TextBlock] = []
             for para in re.split(r"\n\s*\n", md):
@@ -47,6 +56,11 @@ class DoclingReader(Reader):
                     tables.append(TableBlock(page=page, caption=cap, data=data))
             except Exception:
                 pass
+
+            # TODO: аналогично для doc.images / doc.figures / doc.formulas:
+            #   - построить ImageBlock/FormulaBlock списки
+
+            # TODO:прокинуть images/formulas в ParseResult,
 
             res = ParseResult(text_blocks=text_blocks, tables=tables)
             return None if res.empty() else res

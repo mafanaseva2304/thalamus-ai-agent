@@ -9,8 +9,13 @@ from ...utils.ids import new_id
 class Chunker(Protocol):
     def chunkize(self, blocks: List[TextBlock], base_meta: Dict) -> List[Chunk]: ...
 
-def _make_chunk(text: str, meta: Dict) -> Chunk:
-    return Chunk(chunk_id=new_id(), text=text.strip(), meta=meta)
+def _make_chunk(text: str, meta: Dict, extra_meta: Optional[Dict] = None) -> Chunk:
+    out_meta = dict(meta) if meta else {}
+    if extra_meta:
+        for k, v in extra_meta.items():
+            if v is not None:
+                out_meta[k] = v
+    return Chunk(chunk_id=new_id(), text=(text or "").strip(), meta=out_meta)
 
 
 ### FixedSize
@@ -24,18 +29,26 @@ class FixedSizeChunker:
         buf = ""
         last_meta: Dict = {}
         for b in blocks:
-            meta_here = base_meta | {
+            base = base_meta | {
                 "page_from": b.page,
                 "section_path": b.section_path,
                 "chunk_type": ChunkType.HEADING.value if b.is_heading else ChunkType.TEXT.value,
+                "modality": "text",
             }
+            # вмерджить meta из блока (heading_level, para_idx и т.п.)
+            if getattr(b, "meta", None):
+                for k, v in b.meta.items():
+                    if k not in base and v is not None:
+                        base[k] = v
+
             if b.is_heading:
                 if buf:
                     chunks.append(_make_chunk(buf, last_meta))
                     buf = ""
-                chunks.append(_make_chunk(b.text, meta_here))
+                chunks.append(_make_chunk(b.text, base))
+                last_meta = base
                 continue
-
+            
             t = b.text
             i = 0
             while i < len(t):
@@ -43,7 +56,7 @@ class FixedSizeChunker:
                 take = t[i:i+remain]
                 buf += take
                 i += len(take)
-                last_meta = meta_here
+                last_meta = base
                 if len(buf) >= self.chunk_size_chars:
                     chunks.append(_make_chunk(buf, last_meta))
                     buf = buf[-self.overlap_chars:] if self.overlap_chars > 0 else ""
@@ -63,19 +76,26 @@ class RecursiveChunker:
         chunks: List[Chunk] = []
 
         def emit(bucket: List[str], meta):
-            if not bucket: return
+            if not bucket: 
+                return
             text = " ".join(bucket).strip()
             if text:
                 chunks.append(_make_chunk(text, meta))
 
         for b in blocks:
-            meta_here = base_meta | {
+            base = base_meta | {
                 "page_from": b.page,
                 "section_path": b.section_path,
                 "chunk_type": ChunkType.HEADING.value if b.is_heading else ChunkType.TEXT.value,
+                "modality": "text",
             }
+            if getattr(b, "meta", None):
+                for k, v in b.meta.items():
+                    if k not in base and v is not None:
+                        base[k] = v
+            
             if b.is_heading:
-                chunks.append(_make_chunk(b.text, meta_here))
+                chunks.append(_make_chunk(b.text, base))
                 continue
 
             units = [b.text]
@@ -92,7 +112,7 @@ class RecursiveChunker:
             cur = 0
             for u in units:
                 if bucket and (cur + len(u) + 1) > self.limit_chars:
-                    emit(bucket, meta_here)
+                    emit(bucket, base)
                     if self.overlap_chars > 0:
                         joined = " ".join(bucket)
                         tail = joined[-self.overlap_chars:]
@@ -102,7 +122,7 @@ class RecursiveChunker:
                         bucket, cur = [], 0
                 bucket.append(u)
                 cur += len(u) + 1
-            emit(bucket, meta_here)
+            emit(bucket, base)
         return chunks
 
 

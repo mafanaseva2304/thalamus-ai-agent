@@ -9,9 +9,15 @@ class Settings(BaseSettings):
     OCR_LANG: str = "rus+eng"
     OCR_DPI: int = 300
 
+    # TODO: добавить флаги мультимодальной обработки,
+    #   EXTRACT_IMAGES: bool = True
+    #   EXTRACT_FORMULAS: bool = True
+    #   IMAGE_OUTPUT_DIR: Path = Path("out/images")
+    #   FORMULA_OUTPUT_DIR: Path = Path("out/formulas")
+
     # заголовки/колонтитулы
     USE_HEADINGS: bool = True
-    CLEAN_HEADERS_FOOTERS: bool = True
+    CLEAN_HEADERS_FOOTERS: bool = False
 
     # поиск заголовков
     HEADING_PATTERNS: List[str] = Field(default_factory=list)
