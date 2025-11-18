@@ -2,7 +2,7 @@ from __future__ import annotations
 from pathlib import Path
 import json, csv
 from typing import List
-from ...schemas.doc import Chunk, TableBlock, ChunkType
+from ...schemas.doc import Chunk, TableBlock, ChunkType, TextBlock
 
 def write_markdown(doc_dir: Path, chunks: List[Chunk]) -> None:
     """
@@ -25,8 +25,6 @@ def write_markdown(doc_dir: Path, chunks: List[Chunk]) -> None:
         else:
             out_lines.append(ch.text.rstrip() + "\n")
     (doc_dir / "document.md").write_text("".join(out_lines), encoding="utf-8")
-
-from ...schemas.doc import Chunk, TableBlock, ChunkType, TextBlock
 
 def write_markdown_from_blocks(doc_dir: Path, blocks: List[TextBlock]) -> None:
     """markdown строго по исходной последовательности текстовых блоков

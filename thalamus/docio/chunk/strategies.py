@@ -31,6 +31,7 @@ class FixedSizeChunker:
         for b in blocks:
             base = base_meta | {
                 "page_from": b.page,
+                "page_to": b.page,
                 "section_path": b.section_path,
                 "chunk_type": ChunkType.HEADING.value if b.is_heading else ChunkType.TEXT.value,
                 "modality": "text",
@@ -85,6 +86,7 @@ class RecursiveChunker:
         for b in blocks:
             base = base_meta | {
                 "page_from": b.page,
+                "page_to": b.page,
                 "section_path": b.section_path,
                 "chunk_type": ChunkType.HEADING.value if b.is_heading else ChunkType.TEXT.value,
                 "modality": "text",
