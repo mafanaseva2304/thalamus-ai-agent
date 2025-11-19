@@ -24,6 +24,10 @@ def _format_sources(hits: List[Hit]) -> List[Dict[str, Any]]:
             "doc_type": m.get("doc_type"),
             "lang": m.get("lang"),
             "doc_id": m.get("doc_id"),
+            "modality": m.get("modality"),
+            "saved_uri": m.get("saved_uri"),     # относительный путь к картинке/формуле
+            "thid": m.get("thid") or h.id,       # детерминированный ID
+            "weaviate_uuid": m.get("weaviate_uuid"),
         })
     return out
 

@@ -10,8 +10,8 @@ _DEFAULT_KIND_ROUTING = {
     "table":           ["text"],
     "formula":         ["text"],
     "formula_context": ["text"],
-    "image_caption":   ["caption", "ocr_if_any"], 
-    "image_context":   ["text"], 
+    "image_caption":   ["caption", "image", "ocr_if_any"],
+    "image_context":   ["text"],
 }
 
 def _decide_kinds(meta: Dict[str, Any]) -> List[str]:
