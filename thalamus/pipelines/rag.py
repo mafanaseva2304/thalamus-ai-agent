@@ -31,15 +31,49 @@ def _format_sources(hits: List[Hit]) -> List[Dict[str, Any]]:
         })
     return out
 
+# теги по модальности
+_MOD_TAG = {
+    "image_caption":   "[IMG-CAP]",
+    "image_context":   "[IMG-CTX]",
+    "formula":         "[FORMULA]",
+    "formula_context": "[FORM-CTX]",
+    "table":           "[TABLE]",
+    "text":            "[TEXT]",
+}
+
+def _format_hit_for_context(h: Hit, *, include_asset_uris: bool) -> str:
+    m = h.meta or {}
+    modality = (m.get("modality") or "text").lower()
+    tag = _MOD_TAG.get(modality, "[TEXT]")
+    body = (h.text or "").strip()   # основное содержимое (caption/контекст/текст)
+
+    # по флагу добавить ссылку на ассет, если изображение/формула
+    uri_note = ""
+    if include_asset_uris and modality.startswith("image"):
+        su = m.get("saved_uri")
+        if su:
+            uri_note = f" (asset: {su})"
+
+    return f"{tag} {body}{uri_note}"
+
+
 @dataclass
 class RAGPipeline:
     retriever: Retriever
     llm: ChatLLM
     prompt_builder: PromptBuilder = field(default_factory=BasicPromptBuilder)
     max_context_chars: int = 10000  # лимит на диалоговую историю в промпте
+    include_asset_uris_in_prompt: bool = False
 
     def _build_messages(self, query: str, hits: List[Hit], dialog_context: Optional[str]) -> List[Dict[str, str]]:
-        context = "\n\n".join(h.text for h in hits) if hits else None
+        if hits:
+            context = "\n\n".join(
+                _format_hit_for_context(h, include_asset_uris=self.include_asset_uris_in_prompt)
+                for h in hits
+            )
+        else:
+            context = None
+
         return self.prompt_builder.build_messages(
             prompt=query,
             context=context,
