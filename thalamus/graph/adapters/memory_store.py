@@ -5,6 +5,10 @@ from ..schema import Node, Edge
 from ..interfaces import GraphStore, GraphQuery, Step, PathSpec
 import os
 
+#TODO: сделать canonize_id внутри в graphquery
+#TODO: подумать по поводу проверки только на два типа вершин (("Asset", "Site")??)
+
+
 def _enforce() -> bool:
     # читать при каждом вызове
     return os.getenv("THALAMUS_GRAPH_ENFORCE") == "1"

@@ -15,9 +15,11 @@ from ..interfaces import GraphStore, GraphQuery, PathSpec, Step
 from ..ids import canonize_id
 from ..profile import assert_allowed_edge
 
+#TODO: сделать canonize_id внутри в graphquery
+#TODO: подумать по поводу проверки только на два типа вершин (("Asset", "Site")??)
 
 def _parse_url(url: str):
-    """URL в (host, port, secure)"""
+    """URL -> (host, http_port, secure)"""
     u = urlparse(url)
     host = u.hostname or "localhost"
     port = u.port or (443 if u.scheme == "https" else 8080)
@@ -27,6 +29,8 @@ def _parse_url(url: str):
 
 def _enforce() -> bool:
     return os.getenv("THALAMUS_GRAPH_ENFORCE") == "1"
+
+_MAX_FETCH = int(os.getenv("THALAMUS_GRAPH_MAX_FETCH", "10000"))
 
 
 @dataclass
@@ -55,18 +59,26 @@ class WeaviateGraphStore(GraphStore, GraphQuery):
     ) -> "WeaviateGraphStore":
         """
         url:
-          - "local" -> weaviate.connect_to_local()
-          - "http://host:port"
-          - "https://host:port"
+          - "local"              -> weaviate.connect_to_local()
+          - "http://host:8080"   -> weaviate.connect_to_custom(..., grpc_port=50051, ...)
+          - "https://host"       -> аналогично, с secure=True
         """
         if url == "local":
             client = weaviate.connect_to_local()
         else:
-            host, port, secure = _parse_url(url)
+            http_host, http_port, http_secure = _parse_url(url)
+            # стандартные порты для gRPC
+            grpc_host = http_host
+            grpc_port = 50051
+            grpc_secure = http_secure
+            
             client = weaviate.connect_to_custom(
-                http_host=host,
-                http_port=port,
-                http_secure=secure,
+                http_host=http_host,
+                http_port=http_port,
+                http_secure=http_secure,
+                grpc_host=grpc_host,
+                grpc_port=grpc_port,
+                grpc_secure=grpc_secure,
                 auth_credentials=Auth.api_key(api_key) if api_key else None,
             )
 
@@ -82,17 +94,23 @@ class WeaviateGraphStore(GraphStore, GraphQuery):
 
     def _ensure_schema(self) -> None:
         """создать коллекции node_class и edge_class, если их еще нет"""
-        existing = [c.name for c in self.client.collections.list_all()]
+        raw = self.client.collections.list_all()
+        # в разных версиях клиента list_all() может вернуть либо список строк,
+        # либо объектов с полем .name — нормалиовать к списку имен
+        existing: List[str] = []
+        for c in raw:
+            name = getattr(c, "name", None) or str(c)
+            existing.append(name)
 
         if self.node_class not in existing:
             self.client.collections.create(
                 name=self.node_class,
                 properties=[
                     Property(name="type", data_type=DataType.TEXT),
-                    Property(name="id", data_type=DataType.TEXT),
+                    Property(name="node_id", data_type=DataType.TEXT),
                     Property(name="props_json", data_type=DataType.TEXT),
                 ],
-                vectorizer_config=Configure.Vectorizer.none(),
+                vector_config=Configure.Vectorizer.none(),
             )
 
         if self.edge_class not in existing:
@@ -106,7 +124,7 @@ class WeaviateGraphStore(GraphStore, GraphQuery):
                     Property(name="dst_id", data_type=DataType.TEXT),
                     Property(name="props_json", data_type=DataType.TEXT),
                 ],
-                vectorizer_config=Configure.Vectorizer.none(),
+                vector_config=Configure.Vectorizer.none(),
             )
 
     #GraphStore
@@ -119,7 +137,7 @@ class WeaviateGraphStore(GraphStore, GraphQuery):
 
         flt = (
             WvFilter.by_property("type").equal(ntype)
-            & WvFilter.by_property("id").equal(nid)
+            & WvFilter.by_property("node_id").equal(nid)
         )
 
         res = coll.query.fetch_objects(filters=flt, limit=1)
@@ -140,7 +158,7 @@ class WeaviateGraphStore(GraphStore, GraphQuery):
             coll.data.insert(
                 properties={
                     "type": ntype,
-                    "id": nid,
+                    "node_id": nid,
                     "props_json": json.dumps(new_props, ensure_ascii=False),
                 }
             )
@@ -213,8 +231,8 @@ class WeaviateGraphStore(GraphStore, GraphQuery):
         if type_filter:
             flt = WvFilter.by_property("type").equal(type_filter)
 
-        # TODO: вынести limit в настройки или сделать paging
-        res = coll.query.fetch_objects(filters=flt, limit=100_000)
+        # пока без постраничной выборки — одна страница до _MAX_FETCH
+        res = coll.query.fetch_objects(filters=flt, limit=_MAX_FETCH)
 
         for o in res.objects or []:
             props_raw = o.properties.get("props_json") or "{}"
@@ -224,7 +242,7 @@ class WeaviateGraphStore(GraphStore, GraphQuery):
                 props = {}
             yield Node(
                 type=o.properties.get("type") or "",
-                id=o.properties.get("id") or "",
+                id=o.properties.get("node_id") or "",
                 props=props,
             )
 
@@ -234,7 +252,7 @@ class WeaviateGraphStore(GraphStore, GraphQuery):
         if rel_filter:
             flt = WvFilter.by_property("rel").equal(rel_filter)
 
-        res = coll.query.fetch_objects(filters=flt, limit=100_000)
+        res = coll.query.fetch_objects(filters=flt, limit=_MAX_FETCH)
 
         for o in res.objects or []:
             props_raw = o.properties.get("props_json") or "{}"

@@ -1,12 +1,18 @@
 from __future__ import annotations
 from typing import Iterable, List, Dict, Any, Optional
 import json
+from urllib.parse import urlparse
+
 import weaviate
 from weaviate.classes.init import Auth
-from weaviate.classes.config import Property, DataType, Configure, VectorDistances
+from weaviate.classes.config import (
+    Property,
+    DataType,
+    Configure,
+    VectorDistances,
+)
 from weaviate.classes.query import MetadataQuery
 from weaviate.classes.query import Filter as WvFilter
-from urllib.parse import urlparse
 
 from .vector_base import VectorStore
 from ..schemas.retrieval import Hit
@@ -14,12 +20,16 @@ from ..schemas.retrieval import Hit
 
 def _list_collections(client: weaviate.WeaviateClient) -> List[str]:
     try:
-        return [c.name for c in client.collections.list_all()]
+        raw = client.collections.list_all()
     except Exception:
         return []
+    out: List[str] = []
+    for c in raw:
+        name = getattr(c, "name", None) or str(c)
+        out.append(name)
+    return out
     
 def _parse_url(url: str):
-    # безопасный разбор URL для connect_to_custom
     u = urlparse(url)
     host = u.hostname or "localhost"
     port = u.port or (443 if u.scheme == "https" else 8080)
@@ -48,16 +58,16 @@ class WeaviateStore(VectorStore):
     """стор под Weaviate v4 (collections API)
     - поддерживает single-vector (без named vectors)
     - поддерживает named vectors (мультимодальность)
-    - не содержит доменных классов/ссылок; только общая коллекция для чанков
 
     ожидается одна коллекция (по умолчанию 'ThalamusChunk') со схемой:
     properties:
+        thid: TEXT
         text: TEXT
         meta_json: TEXT
-        doc_id: TEXT (опционально)
-    vector_index_config:
-        либо single-vector (без named vectors),
-        либо словарь {kind -> Configure.VectorIndex.hnsw(...)}
+        doc_id: TEXT
+        chunk_type: TEXT
+        modality: TEXT
+        section_path_str: TEXT
 
     params:
       - url: 'http://localhost:8080' или 'https://...' или 'local'
@@ -78,18 +88,27 @@ class WeaviateStore(VectorStore):
         vector_index_config: Optional[Dict[str, Any]] = None,  # None -> single-vector
     ):
         if url == "local":
-            self.client = weaviate.connect_to_local()
+            client = weaviate.connect_to_local()
         else:
-            host, port, secure = _parse_url(url)
-            self.client = weaviate.connect_to_custom(
-                http_host=host,
-                http_port=port,
-                http_secure=secure,
+            http_host, http_port, http_secure = _parse_url(url)
+            grpc_host = http_host
+            grpc_port = 50051
+            grpc_secure = http_secure
+
+            client = weaviate.connect_to_custom(
+                http_host=http_host,
+                http_port=http_port,
+                http_secure=http_secure,
+                grpc_host=grpc_host,
+                grpc_port=grpc_port,
+                grpc_secure=grpc_secure,
                 auth_credentials=Auth.api_key(api_key) if api_key else None,
             )
 
+        self.client = client
         self.class_name = class_name
-        self.vector_index_config = vector_index_config
+        # None -> single-vector; dict[name -> VectorIndex config] -> named vectors
+        self._named_vectors_config: Optional[Dict[str, Any]] = vector_index_config
         self._ensure_collection()
         self.coll = self.client.collections.get(self.class_name)
 
@@ -126,21 +145,38 @@ class WeaviateStore(VectorStore):
             Property(name="section_path_str", data_type=DataType.TEXT),
         ]
 
-        if self.vector_index_config is None:
+        if self._named_vectors_config is None:
             # single-vector режим
+            vec_cfg = Configure.Vectors.self_provided(
+                vector_index_config=Configure.VectorIndex.hnsw(
+                    distance_metric=VectorDistances.COSINE
+                )
+            )
             self.client.collections.create(
                 name=self.class_name,
                 properties=props,
-                vectorizer_config=Configure.Vectorizer.none(),
-                vector_index_config=Configure.VectorIndex.hnsw(distance=VectorDistances.COSINE),
+                vector_config=vec_cfg,
             )
         else:
             # named vectors
+            vec_cfgs = []
+            for name, idx_cfg in self._named_vectors_config.items():
+                # если idx_cfg не задан явно, HNSW+COSINE
+                if idx_cfg is None:
+                    idx_cfg = Configure.VectorIndex.hnsw(
+                        distance_metric=VectorDistances.COSINE
+                    )
+                vec_cfgs.append(
+                    Configure.Vectors.self_provided(
+                        name=name,
+                        vector_index_config=idx_cfg,
+                    )
+                )
+
             self.client.collections.create(
                 name=self.class_name,
                 properties=props,
-                vectorizer_config=Configure.Vectorizer.none(),
-                vector_index_config=self.vector_index_config,  # dict[str, Configure.VectorIndex]
+                vector_config=vec_cfgs,
             )
 
     def available_vector_kinds(self) -> List[str]:
@@ -148,12 +184,12 @@ class WeaviateStore(VectorStore):
         return: list доступных named vectors для коллекции
         Если single-vector — list []
         """
-        if self.vector_index_config is None:
+        if self._named_vectors_config is None:
             return []
-        return sorted(self.vector_index_config.keys())
+        return sorted(self._named_vectors_config.keys())
 
     def _is_named_vectors(self) -> bool:
-        return self.vector_index_config is not None
+        return self._named_vectors_config is not None
     
     ### VectorStore API
     
@@ -215,8 +251,9 @@ class WeaviateStore(VectorStore):
                     "modality": str(m.get("modality") or ""),
                     "section_path_str": str(m.get("section_path_str") or ""),
                 }
+                # dict: имя named-вектора -> эмбеддинг
                 vecs = {k: mat[i] for k, mat in vectors_by_kind.items() if mat[i] is not None}
-                batch.add_object(properties=props, vectors=vecs)
+                batch.add_object(properties=props, vector=vecs)
 
     def delete(self, ids: Iterable[str]) -> None:
         ids = list(ids)
@@ -241,7 +278,7 @@ class WeaviateStore(VectorStore):
         query_embedding: List[float],
         k: int,
         where: Optional[Dict[str, Any]] = None,
-        vector_kind: Optional[str] = None,  # None -> single-vector или дефолтный
+        vector_kind: Optional[str] = None,  # имя named vector при мультимодальности
     ) -> List[Hit]:
         # если named vectors есть, но vector_kind не указан — взять первый по алфавиту, чтобы не падать
         #TODO: (наверное стоит поставить 'text' дефолт)
@@ -258,8 +295,8 @@ class WeaviateStore(VectorStore):
             near_vector=query_embedding,
             limit=k,
             target_vector=target,
-            where=flt,
-            return_metadata=MetadataQuery(distance=True)
+            filters=flt,
+            return_metadata=MetadataQuery(distance=True),
         )
 
         hits: List[Hit] = []
@@ -268,7 +305,7 @@ class WeaviateStore(VectorStore):
             text = o.properties.get("text") or ""
             dist = float(o.metadata.distance or 0.0)
             score = max(0.0, 1.0 - dist)
-            thid = (o.properties.get("thid") or "")
+            thid = o.properties.get("thid") or ""
             meta.setdefault("weaviate_uuid", o.uuid)  # достать именно weaviate-UUID
             hits.append(Hit(id=thid, text=text, meta=meta, score=score))
         return hits
@@ -297,17 +334,16 @@ class WeaviateStore(VectorStore):
             alpha=alpha,
             target_vector=target,
             limit=k,
-            where=flt,
-            return_metadata=MetadataQuery(score=True, distance=True)
+            filters=flt,
+            return_metadata=MetadataQuery(score=True, distance=True),
         )
 
         hits: List[Hit] = []
         for o in res.objects or []:
             meta = json.loads((o.properties.get("meta_json") or "{}"))
             text = o.properties.get("text") or ""
-            # в hybrid чаще используем score; distance может отсутствовать
             score = float(o.metadata.score or 0.0)
-            thid = (o.properties.get("thid") or "")
+            thid = o.properties.get("thid") or ""
             meta.setdefault("weaviate_uuid", o.uuid)  # достать именно weaviate-UUID
             hits.append(Hit(id=thid, text=text, meta=meta, score=score))
         return hits
