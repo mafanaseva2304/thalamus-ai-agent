@@ -115,6 +115,7 @@ class WeaviateStore(VectorStore):
             # понятную ошибку, но пока ответственность на вызывающем
             return
 
+        #TODO: добавить возможность расширить или полнстью заменить схему
         props = [
             Property(name="thid", data_type=DataType.TEXT),      # детерминированный ID
             Property(name="text", data_type=DataType.TEXT),
