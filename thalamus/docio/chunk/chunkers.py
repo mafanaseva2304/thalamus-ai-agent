@@ -13,23 +13,36 @@ _MD_HASH_RE  = re.compile(r"^\s*#{1,6}\s*")
 
 def sectionize(blocks: List[TextBlock]) -> List[TextBlock]:
     """
-    формирует section_path на основе числовых заголовков "1", "1.1", ...
+    формирует section_path на основе числовых заголовков 
+        - сначала числовой префикс '1', '1.2', '2.3.4' (уровень по глубине номера)
+        - если числового префикса нет — используем markdown-уровень (#, ##, ###) из meta.heading_level
     в path кладет очищенные заголовки без "#"
     не изменяет исходные блоки - возвращает новые экземпляры
-    если заголовок без нумерации — добавляем его в текущий путь как новый уровень
     """
     path: List[str] = []
     out: List[TextBlock] = []
     for b in blocks:
         if b.is_heading:
-            m = _HEAD_NUM_RE.match(b.text or "")
+            raw_text = b.text or ""
+            clean_title = _MD_HASH_RE.sub("", raw_text).strip()
+            level: Optional[int] = None
+            
+            m = _HEAD_NUM_RE.match(clean_title)
             if m:
                 level = m.group(1).count(".") + 1
+
+            if level is None:
+                meta = getattr(b, "meta", None)
+                if isinstance(meta, dict):
+                    hl = meta.get("heading_level")
+                    if isinstance(hl, int) and hl >= 1:
+                        level = hl
+            
+            if level is not None:
                 if len(path) >= level:
-                    path = path[:level - 1]
-            # и для нумерованных, и для обычных заголовков фиксирует текст в path
-            clean_title = _MD_HASH_RE.sub("", (b.text or "")).strip()
-            path.append(clean_title)
+                    path = path[: level - 1]
+
+            path.append(clean_title or raw_text)
         out.append(replace(b, section_path=path[:]))
     return out
 
