@@ -29,19 +29,31 @@ class IngestPipeline:
     
     def _expand_kind(self, kind: str, text: str, meta: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
         """нормализация к реальным видам и выбирает payload для эмбеддинга"""
+        # заголовок только если есть уровень
         if kind == "title_if_heading":
             lvl = meta.get("heading_level")
             if isinstance(lvl, int):
                 return "title", text
             return None, None
+        
+        # OCR только если он есть
         if kind == "ocr_if_any":
             ocr = meta.get("ocr_text") or ""
             return ("ocr", ocr) if ocr.strip() else (None, None)
+        
+        # подпись к картинке (caption)
         if kind == "caption":
             cap = meta.get("caption") or text
             return "caption", cap
+        
+        # caption в мультимодальном пространстве (mm_text)
+        if kind == "mm_text":
+            cap = meta.get("caption") or text
+            return "mm_text", cap
+        
         if kind in ("text", "title", "ocr"):
             return kind, text if kind != "ocr" else (meta.get("ocr_text") or text)
+        
         if kind == "image":
             saved_uri = meta.get("saved_uri")
             if not saved_uri:
@@ -50,6 +62,7 @@ class IngestPipeline:
             if self.assets_root and not saved_uri.startswith(("http://", "https://", "/")):
                 saved_uri = f"{self.assets_root.rstrip('/')}/{saved_uri.lstrip('/')}"
             return "image", saved_uri
+        
         # неизвестный вид — пропуск
         return None, None
 
@@ -64,6 +77,7 @@ class IngestPipeline:
 
             # сбор payload-ов по видам
             per_kind_payloads: Dict[str, List[Optional[str]]] = {}
+
             def _ensure_len(lst: List[Optional[str]], L: int):
                 if len(lst) < L:
                     lst.extend([None] * (L - len(lst)))
@@ -92,7 +106,7 @@ class IngestPipeline:
                     except NotImplementedError:
                         print(f"NotImplementedError error in intest pipelines image")
                         continue
-                elif kind in ("text", "title", "caption", "ocr"):
+                elif kind in ("text", "title", "caption", "ocr", "mm_text"):
                     texts = [(p or "") for p in payloads]
                     vectors_by_kind[kind] = self.embedder.embed_kind(kind, texts)
                 else:

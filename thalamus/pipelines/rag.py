@@ -7,6 +7,9 @@ from ..schemas.retrieval import Hit
 from ..llm.interfaces import ChatLLM
 from ..llm.prompts import PromptBuilder, BasicPromptBuilder
 
+#TODO: image -> image сделать 
+#TODO: image + text -> text сделать 
+
 def _format_sources(hits: List[Hit]) -> List[Dict[str, Any]]:
     out = []
     for h in hits:

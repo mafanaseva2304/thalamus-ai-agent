@@ -2,6 +2,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import List, Optional
 
+#TODO: вынести имена - зафиксировать 
+
 class Embeddings(ABC):
     """протокол мультивекторного эмбеддера
     методы принимает список payload-ов одного вида и возвращает список векторов той же длины
@@ -82,8 +84,9 @@ class TextOnlyEmbeddings(SentenceTransformerEmbeddings):
 
 class MultiModalEmbeddings(Embeddings):
     """
-    текст -> e5; изображения -> CLIP (open_clip, ViT-B/32)
-    для кросс-модального текст->изображение CLIP-текстовый энкодер ad-hoc
+    - текст -> e5; 
+    - изображения -> CLIP (open_clip, ViT-B/32);
+    - текст в мультимодальном пространстве (mm_text)
     """
     def __init__(self,
                  text_model: str = "intfloat/multilingual-e5-base",
@@ -105,7 +108,7 @@ class MultiModalEmbeddings(Embeddings):
         )
         self.clip_tokenizer = open_clip.get_tokenizer(clip_model)
         self.clip_model.eval()
-        self._image_dim = self.clip_model.text_projection.shape[1]  # 512 для ViT-B/32
+        self._mm_dim = self.clip_model.text_projection.shape[1]  # 512 для ViT-B/32
 
     def _encode_text(self, texts: List[str]) -> List[List[float]]:
         if not texts: return []
@@ -113,6 +116,18 @@ class MultiModalEmbeddings(Embeddings):
         if self._text_dim is None and len(embs) > 0:
             self._text_dim = len(embs[0])
         return embs.tolist()
+    
+    def _encode_mm_text(self, texts: List[str]) -> List[List[float]]:
+        """текст в мультимодальном пространстве (mm_text),
+        тот же энкодер, который используется для текстового запроса к картинкам"""
+        import torch
+        if not texts:
+            return []
+        toks = self.clip_tokenizer(texts).to(self.device)
+        with torch.no_grad():
+            v = self.clip_model.encode_text(toks)
+            v = v / v.norm(dim=-1, keepdim=True)
+        return v.tolist()
     
     def embed_text(self, texts: List[str]) -> List[List[float]]:
         return self._encode_text([f"passage: {t or ''}" for t in texts])
@@ -128,16 +143,19 @@ class MultiModalEmbeddings(Embeddings):
 
     def embed_query_text(self, texts: List[str]) -> List[List[float]]:
         return self._encode_text([f"query: {t or ''}" for t in texts])
+    
+    def embed_mm_text(self, texts: List[str]) -> List[List[float]]:
+        return self._encode_mm_text(texts)
 
     def embed_image(self, image_paths: List[str]) -> List[List[float]]:
         import torch
         from PIL import Image
         if not image_paths: return []
-        vecs = []
+        vecs: List[List[float]] = []
         with torch.no_grad():
             for p in image_paths:
                 if not p:
-                    vecs.append([0.0]*self._image_dim); continue
+                    vecs.append([0.0]*self._mm_dim); continue
                 try:
                     img = Image.open(p).convert("RGB")
                     img_t = self.clip_preprocess(img).unsqueeze(0).to(self.device)
@@ -145,21 +163,30 @@ class MultiModalEmbeddings(Embeddings):
                     v = v / v.norm(dim=-1, keepdim=True)
                     vecs.append(v[0].tolist())
                 except Exception:
-                    vecs.append([0.0]*self._image_dim)
+                    vecs.append([0.0]*self._mm_dim)
         return vecs
     
     def embed_query_text_for_images(self, texts: List[str]) -> List[List[float]]:
-        import torch
-        if not texts: return []
-        toks = self.clip_tokenizer(texts).to(self.device)
-        with torch.no_grad():
-            v = self.clip_model.encode_text(toks)
-            v = v / v.norm(dim=-1, keepdim=True)
-        return v.tolist()
+        """query(text) --CLIP text--> mm_space ~ image(image)"""
+        return self._encode_mm_text(texts)
+    
+    def embed_kind(self, kind: str, payloads: List[str]) -> List[List[float]]:
+        """
+          - текстовые    -> text/title/caption/ocr -> E5
+          - image        -> CLIP image
+          - mm_text      -> CLIP text
+        """
+        if kind in ("text", "title", "caption", "ocr"):
+            return super().embed_kind(kind, payloads)
+        if kind == "image":
+            return self.embed_image(payloads)
+        if kind == "mm_text":
+            return self.embed_mm_text(payloads)
+        raise ValueError(f"Unknown kind for MultiModalEmbeddings.embed_kind(): {kind}")
 
     def vector_size(self, kind: str) -> Optional[int]:
         if kind in ("text", "title", "caption", "ocr"):
             return self._text_dim or 768
-        if kind == "image":
-            return self._image_dim
+        if kind in ("image", "mm_text"):
+            return self._mm_dim
         return None
