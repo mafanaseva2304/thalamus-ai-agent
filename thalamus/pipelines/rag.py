@@ -9,6 +9,9 @@ from ..llm.prompts import PromptBuilder, BasicPromptBuilder
 
 #TODO: image -> image сделать 
 #TODO: image + text -> text сделать 
+#TODO: (мультимодальность покрывается на этапе работы с rag, 
+# подразумевается исполльзование немультимодальной llm
+# под мультимодальную llm необходимо расширить передачу изображений и тд в модель)
 
 def _format_sources(hits: List[Hit]) -> List[Dict[str, Any]]:
     out = []
@@ -67,8 +70,37 @@ class RAGPipeline:
     prompt_builder: PromptBuilder = field(default_factory=BasicPromptBuilder)
     max_context_chars: int = 10000  # лимит на диалоговую историю в промпте
     include_asset_uris_in_prompt: bool = False
+    default_retrieval_mode: str = "text" # ["mm"|"text"|"hybrid"|"images"|"none"]
+    hybrid_alpha: float = 0.5
 
-    def _build_messages(self, query: str, hits: List[Hit], dialog_context: Optional[str]) -> List[Dict[str, str]]:
+    def _retrieve(
+        self,
+        query: str,
+        top_k: int,
+        filters: Optional[Dict[str, Any]],
+        retrieval_mode: Optional[str],
+    ) -> List[Hit]:
+        mode = (retrieval_mode or self.default_retrieval_mode or "text").lower()
+
+        if mode == "none":
+            return []
+        if mode == "text":
+            return self.retriever.search_text(query, top_k=top_k, where=filters)
+        if mode == "hybrid":
+            return self.retriever.search_text_hybrid(query, top_k=top_k,
+                        alpha=self.hybrid_alpha, where=filters)
+        if mode == "images":
+            return self.retriever.search_visual(query, top_k=top_k, where=filters)
+        if mode == "mm":
+            return self.retriever.search_mm(query, top_k=top_k,
+                        where=filters, alpha=self.hybrid_alpha)
+        # fallback
+        raise ValueError(f"Unknown retrieval_mode: {mode}")
+
+    def _build_messages(self, query: str, hits: List[Hit], 
+                        dialog_context: Optional[str],
+                        retrieval_mode: Optional[str],
+                        ) -> List[Dict[str, str]]:
         if hits:
             context = "\n\n".join(
                 _format_hit_for_context(h, include_asset_uris=self.include_asset_uris_in_prompt)
@@ -77,17 +109,28 @@ class RAGPipeline:
         else:
             context = None
 
+        # признак, есть ли в контексте что-то, кроме чистого текста
+        has_images = any((h.meta or {}).get("modality", "").lower().startswith("image")
+                         for h in hits)
+        
+        extra = {
+            "retrieval_mode": retrieval_mode or self.default_retrieval_mode,
+            "has_images": has_images,
+        }
+
         return self.prompt_builder.build_messages(
             prompt=query,
             context=context,
             dialog_context=dialog_context,
             max_context_chars=self.max_context_chars,
+            extra=extra,
         )
 
     def ask(self, query: str, *, top_k: int = 5, filters: Optional[Dict[str, Any]] = None,
-            dialog_context: Optional[str] = None, max_tokens: int = 512) -> Dict[str, Any]:
-        hits = self.retriever.search(query, top_k=top_k, where=filters)
-        messages = self._build_messages(query, hits, dialog_context)
+            dialog_context: Optional[str] = None, max_tokens: int = 512,
+            retrieval_mode: Optional[str] = None) -> Dict[str, Any]:
+        hits = self._retrieve(query, top_k=top_k, filters=filters, retrieval_mode=retrieval_mode)
+        messages = self._build_messages(query, hits, dialog_context, retrieval_mode)
         answer = self.llm.generate(messages, max_tokens=max_tokens)
         return {
             "query": query,
@@ -98,12 +141,12 @@ class RAGPipeline:
 
     async def ask_stream(self, query: str, *, top_k: int = 5, filters: Optional[Dict[str, Any]] = None,
                          dialog_context: Optional[str] = None, session_id: Optional[str] = None,
-                         max_tokens: int = 512) -> AsyncGenerator[Dict[str, Any], None]:
-        hits = self.retriever.search(query, top_k=top_k, where=filters)
+                         max_tokens: int = 512, retrieval_mode: Optional[str] = None) -> AsyncGenerator[Dict[str, Any], None]:
+        hits = self._retrieve(query, top_k=top_k, filters=filters, retrieval_mode=retrieval_mode)
         sources = _format_sources(hits)
         yield {"type": "sources", "data": sources}
 
-        messages = self._build_messages(query, hits, dialog_context)
+        messages = self._build_messages(query, hits, dialog_context, retrieval_mode)
         async for chunk in self.llm.astream(messages, max_tokens=max_tokens, session_id=session_id):
             yield {"type": "chunk", "data": chunk}
         yield {"type": "end", "data": None}

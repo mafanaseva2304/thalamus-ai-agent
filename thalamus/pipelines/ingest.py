@@ -98,20 +98,50 @@ class IngestPipeline:
             vectors_by_kind: Dict[str, List[List[float]]] = {}
             for kind, payloads in per_kind_payloads.items():
                 # payloads: List[Optional[str]] той же длины, что и batch
+                # (image -> CLIP image)
                 if kind == "image":
-                    # фильтруем отсутствующие пути (None — реализация стора может игнорировать)
-                    paths = [(p if (p and isinstance(p, str)) else "") for p in payloads]
-                    try:
-                        vectors_by_kind[kind] = self.embedder.embed_image(paths)
-                    except NotImplementedError:
-                        print(f"NotImplementedError error in intest pipelines image")
+                    # индексы, где реально есть путь к картинке
+                    idxs = [
+                        i for i, p in enumerate(payloads)
+                        if isinstance(p, str) and p.strip()
+                    ]
+                    if not idxs:
                         continue
-                elif kind in ("text", "title", "caption", "ocr", "mm_text"):
-                    texts = [(p or "") for p in payloads]
-                    vectors_by_kind[kind] = self.embedder.embed_kind(kind, texts)
-                else:
-                    # незнакомый вид — пропуск
+
+                    paths_to_embed = [payloads[i] for i in idxs]
+                    try:
+                        vecs_small = self.embedder.embed_image(paths_to_embed)
+                    except NotImplementedError:
+                        print("[WARN] embed_image not implemented for current embedder, skip 'image'")
+                        continue
+
+                    # раскладываем обратно по батчу, где нет картинки — оставляем None
+                    full: List[Optional[List[float]]] = [None] * len(payloads)
+                    for j, idx in enumerate(idxs):
+                        full[idx] = vecs_small[j]
+                    vectors_by_kind[kind] = full
                     continue
+
+                # текстовые виды (text, title, caption, ocr, mm_text)
+                if kind in ("text", "title", "caption", "ocr", "mm_text"):
+                    idxs = [
+                        i for i, p in enumerate(payloads)
+                        if p is not None and str(p).strip()
+                    ]
+                    if not idxs:
+                        continue
+
+                    texts_to_embed = [str(payloads[i]) for i in idxs]
+                    vecs_small = self.embedder.embed_kind(kind, texts_to_embed)
+
+                    full: List[Optional[List[float]]] = [None] * len(payloads)
+                    for j, idx in enumerate(idxs):
+                        full[idx] = vecs_small[j]
+                    vectors_by_kind[kind] = full
+                    continue
+
+                # незнакомый вид — пропуск
+                continue
 
             if self.upsert:
                 try:

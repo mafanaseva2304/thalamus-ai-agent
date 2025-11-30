@@ -50,6 +50,21 @@ class BasicPromptBuilder:
         extra: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, str]]:
         user_parts: List[str] = []
+
+        # информация о режиме ретривала / наличии изображений
+        if extra:
+            info_bits = []
+            rm = extra.get("retrieval_mode")
+            if rm:
+                info_bits.append(f"режим поиска: {rm}")
+            if extra.get("has_images"):
+                info_bits.append(
+                    "в контексте есть фрагменты, полученные по изображениям, "
+                    "они помечены тегами [IMG-*] и могут содержать подписи к рисункам"
+                )
+            if info_bits:
+                user_parts.append("[Служебная информация]\n" + "; ".join(info_bits))
+
         if context:
             user_parts.append(f"[Контекст]\n{context}")
         if dialog_context:
@@ -62,6 +77,19 @@ class BasicPromptBuilder:
         if dialog_context and trimmed_dialog != dialog_context:
             # перестроим без длинной истории
             user_parts = []
+            if extra:
+                info_bits = []
+                rm = extra.get("retrieval_mode")
+                if rm:
+                    info_bits.append(f"режим поиска: {rm}")
+                if extra.get("has_images"):
+                    info_bits.append(
+                        "в контексте есть фрагменты, полученные по изображениям, "
+                        "они помечены тегами [IMG-*] и могут содержать подписи к рисункам"
+                    )
+                if info_bits:
+                    user_parts.append("[Служебная информация]\n" + "; ".join(info_bits))
+
             if context:
                 user_parts.append(f"[Контекст]\n{context}")
             if trimmed_dialog:
