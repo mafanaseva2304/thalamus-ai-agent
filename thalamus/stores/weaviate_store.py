@@ -306,7 +306,12 @@ class WeaviateStore(VectorStore):
             dist = float(o.metadata.distance or 0.0)
             score = max(0.0, 1.0 - dist)
             thid = o.properties.get("thid") or ""
-            meta.setdefault("weaviate_uuid", o.uuid)  # достать именно weaviate-UUID
+            try:
+                wv_uuid = str(o.uuid) if getattr(o, "uuid", None) is not None else None
+            except Exception:
+                wv_uuid = None
+            if wv_uuid is not None:
+                meta.setdefault("weaviate_uuid", wv_uuid)   # достать именно weaviate-UUID
             hits.append(Hit(id=thid, text=text, meta=meta, score=score))
         return hits
     
@@ -344,6 +349,11 @@ class WeaviateStore(VectorStore):
             text = o.properties.get("text") or ""
             score = float(o.metadata.score or 0.0)
             thid = o.properties.get("thid") or ""
-            meta.setdefault("weaviate_uuid", o.uuid)  # достать именно weaviate-UUID
+            try:
+                wv_uuid = str(o.uuid) if getattr(o, "uuid", None) is not None else None
+            except Exception:
+                wv_uuid = None
+            if wv_uuid is not None:
+                meta.setdefault("weaviate_uuid", wv_uuid)   # достать именно weaviate-UUID
             hits.append(Hit(id=thid, text=text, meta=meta, score=score))
         return hits

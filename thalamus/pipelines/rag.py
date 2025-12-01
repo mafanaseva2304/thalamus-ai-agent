@@ -17,9 +17,15 @@ def _format_sources(hits: List[Hit]) -> List[Dict[str, Any]]:
     out = []
     for h in hits:
         m = h.meta or {}
+
+        wv_uuid = m.get("weaviate_uuid")
+        if wv_uuid is not None:
+            wv_uuid = str(wv_uuid)
+
         out.append({
             "id": h.id,
             "score": float(h.score),
+            "text": h.text or "",
             "doc": m.get("doc_title") or m.get("doc_name"),
             "page_from": m.get("page_from"),
             "page_to": m.get("page_to"),
@@ -33,7 +39,7 @@ def _format_sources(hits: List[Hit]) -> List[Dict[str, Any]]:
             "modality": m.get("modality"),
             "saved_uri": m.get("saved_uri"),     # относительный путь к картинке/формуле
             "thid": m.get("thid") or h.id,       # детерминированный ID
-            "weaviate_uuid": m.get("weaviate_uuid"),
+            "weaviate_uuid": wv_uuid,
         })
     return out
 
