@@ -1,39 +1,106 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from typing import List, Dict, Any, Optional
+import math
 
 from .reranker import Reranker
 from .embedder import Embeddings
 from ..stores.vector_base import VectorStore
 from ..schemas.retrieval import Hit
 
+#TODO: добавить mmr
+
+def _normalize_scores(scores: List[float], method: str = "minmax") -> List[float]:
+    """нормализация скоров внутри одного канала"""
+    if not scores:
+        return []
+
+    if method == "none":
+        return list(scores)
+
+    if method == "softmax":
+        m = max(scores)
+        exps = [math.exp(s - m) for s in scores]
+        Z = sum(exps) or 1.0
+        return [e / Z for e in exps]
+
+    # default: minmax
+    mn, mx = min(scores), max(scores)
+    if mx - mn < 1e-9:
+        # все одинаковые — считаем полезными, чтобы канал не обнулялся
+        return [1.0 for _ in scores]
+    return [(s - mn) / (mx - mn) for s in scores]
+
+#TODO: уйти от ключа weaviate_uuid - один стор же
 def _merge_and_rerank(
     hits_groups: List[List[Hit]],
     top_k: int,
     reranker: Optional[Reranker],
     query_text: Optional[str],
     rerank_max_candidates: Optional[int] = None,
+    group_weights: Optional[List[float]] = None,
+    enable_norm: bool = True,
+    norm_method: str = "minmax",   # "minmax" | "softmax" | "none"
 ) -> List[Hit]:
-    # слияние по max score на один id (thid)
-    best: Dict[str, Hit] = {}
-    for group in hits_groups:
-        for h in group:
-            key = h.id or h.meta.get("thid") or h.meta.get("weaviate_uuid") or ""
-            if key not in best or h.score > best[key].score:
-                best[key] = h
-    merged = list(best.values())
-    # пересчет ранга кросс-энкодером
+    """объединяет несколько каналов
+      - нормализует скоры внутри канала
+      - умножает на вес канала
+      - суммирует по одному id (thid/weaviate_uuid)
+      - опционально прогоняет через reranker
+    """
+    if not hits_groups:
+        return []
+    
+    # подогнать длину weights под количество групп
+    n_groups = len(hits_groups)
+    if not group_weights or len(group_weights) != n_groups:
+        group_weights = [1.0] * n_groups
+
+    combined: Dict[str, Hit] = {}
+    fused_scores: Dict[str, float] = {}
+
+    for gi, group in enumerate(hits_groups):
+        if not group:
+            continue
+
+        raw_scores = [h.score for h in group]
+        norm_scores = (
+            _normalize_scores(raw_scores, method=norm_method if enable_norm else "none")
+        )
+        w = group_weights[gi]
+
+        for h, n_s in zip(group, norm_scores):
+            key = h.id or h.meta.get("thid") or h.meta.get("weaviate_uuid") or f"anon_{id(h)}"
+            contrib = n_s * w
+
+            if key not in combined:
+                combined[key] = h
+                fused_scores[key] = contrib
+            else:
+                # выбрать репрезентативный Hit (макс исх score)
+                if h.score > combined[key].score:
+                    combined[key] = h
+                fused_scores[key] += contrib
+
+    merged = list(combined.values())
+    # прописываем финальный fused_score в Hit.score
+    for h in merged:
+        key = h.id or h.meta.get("thid") or h.meta.get("weaviate_uuid") or f"anon_{id(h)}"
+        if key in fused_scores:
+            h.score = fused_scores[key]
+
+    # опциональный reranker
     if reranker and query_text and merged:
-        # ограничиваем число кандидатов для reranker-а
         base = merged
         if rerank_max_candidates is not None and rerank_max_candidates > 0:
-            # top по сырым score
             base = sorted(merged, key=lambda x: x.score, reverse=True)[
                 : rerank_max_candidates
             ]
         order = reranker.rerank(query_text, [h.text for h in base], top_k=None)
         merged = [base[i] for i in order]
-    return merged[:top_k]
+
+    merged_sorted = sorted(merged, key=lambda x: x.score, reverse=True)
+    return merged_sorted[:top_k]
 
 
 @dataclass
@@ -58,8 +125,20 @@ class Retriever:
 
     # oversampling / rerank
     retrieval_oversampling: float = 2.0  # во сколько раз больше, чем top_k, брать из стора
-    retrieval_max_k: int = 128           # жесткий макс k при запросе к стору
+    retrieval_max_k: int = 100           # жесткий макс k при запросе к стору
     rerank_max_candidates: int = 50      # макс документов для кросс-энкодера
+
+    # нормализаци и веса каналов
+    enable_score_normalization: bool = True
+    score_norm_method: str = "minmax"    # "minmax" | "softmax" | "none"
+
+    # веса каналов внутри visual (image vs mm_text)
+    weight_image: float = 0.7
+    weight_mm_text: float = 1.0
+
+    # веса каналов в мультимодальном search_mm (text vs visual)
+    weight_text_channel: float = 1.0
+    weight_visual_channel: float = 0.8
 
     def _available_vector_kinds(self) -> List[str]:
         """получение доступных named-vectors из стора
@@ -229,16 +308,19 @@ class Retriever:
         )
     def search_visual(self, query: str, top_k: int = 8, where: Optional[Dict[str, Any]] = None) -> List[Hit]:
         groups: List[List[Hit]] = []
+        weights: List[float] = []
 
         if self.use_images:
             img_hits = self.search_text_to_images(query, top_k=top_k, where=where)
             if img_hits:
                 groups.append(img_hits)
+                weights.append(self.weight_image)
 
         if self.use_mm_text:
             mm_hits = self.search_text_to_mm_text(query, top_k=top_k, where=where)
             if mm_hits:
                 groups.append(mm_hits)
+                weights.append(self.weight_mm_text)
 
         if not groups:
             return []
@@ -249,19 +331,41 @@ class Retriever:
             reranker=self.reranker,
             query_text=query,
             rerank_max_candidates=self.rerank_max_candidates,
+            group_weights=weights,
+            enable_norm=self.enable_score_normalization,
+            norm_method=self.score_norm_method,
         )
+    
     # комбинированный: сначала текст -> текст, параллельно текст -> изображения, объединить, опционально переранжировать
     def search_mm(self, query: str, top_k: int = 8, where: Optional[Dict[str, Any]] = None, alpha: float = 0.5) -> List[Hit]:
         text_hits = self.search_text_hybrid(
             query, top_k=top_k, alpha=alpha, where=where, vector_kind=None
         )
         visual_hits = self.search_visual(query, top_k=top_k, where=where)
+
+        groups: List[List[Hit]] = []
+        weights: List[float] = []
+
+        if text_hits:
+            groups.append(text_hits)
+            weights.append(self.weight_text_channel)
+
+        if visual_hits:
+            groups.append(visual_hits)
+            weights.append(self.weight_visual_channel)
+
+        if not groups:
+            return []  
+
         return _merge_and_rerank(
-            [text_hits, visual_hits],
+            groups,
             top_k=top_k,
             reranker=self.reranker,
             query_text=query,
             rerank_max_candidates=self.rerank_max_candidates,
+            group_weights=weights,
+            enable_norm=self.enable_score_normalization,
+            norm_method=self.score_norm_method,
         )
     
     def search(self, query: str, top_k: int = 8, where: Optional[Dict[str, Any]] = None) -> List[Hit]:
