@@ -278,34 +278,58 @@ class Retriever:
         store_k = self._calc_store_k(top_k)
         return self.store.query(qv, k=store_k, where=where, vector_kind=vk)
     
-    def _search_clip_text_to_kind(self, query: str, vector_kind: str,
-        top_k: int, where: Optional[Dict[str, Any]]) -> List[Hit]:
-        if not hasattr(self.embedder, "embed_query_text_for_images"):
+    def _search_mm_text_to_kind(
+        self,
+        query: str,
+        vector_kind: str,
+        top_k: int,
+        where: Optional[Dict[str, Any]],
+    ) -> List[Hit]:
+        """текстовый запрос -> визуальное пространство (mm_text),
+        поиск по указанному named-vector (image или mm_text)
+        работает с любым VisualEmbeddings, который реализует embed_mm_text()
+        """
+        if not hasattr(self.embedder, "embed_mm_text"):
             return []
+
         vk = self._require_vector_kind(vector_kind)
         if vk is None:
             return []
-        qv = self.embedder.embed_query_text_for_images([query])[0]  # type: ignore[attr-defined]
+
+        # текст -> визуальное пространство (SigLIP / CLIP)
+        qv = self.embedder.embed_mm_text([query])[0]  # type: ignore[attr-defined]
         store_k = self._calc_store_k(top_k)
         hits = self.store.query(qv, k=store_k, where=where, vector_kind=vk)
         return self._apply_length_penalty(hits, top_k=top_k)
 
-    def search_text_to_images(self, query: str,
-        top_k: int = 8, where: Optional[Dict[str, Any]] = None) -> List[Hit]:
-        return self._search_clip_text_to_kind(
+    def search_text_to_images(
+        self,
+        query: str,
+        top_k: int = 8,
+        where: Optional[Dict[str, Any]] = None,
+    ) -> List[Hit]:
+        """текст -> визуальное пространство -> поиск по image"""
+        return self._search_mm_text_to_kind(
             query=query,
             vector_kind=self.image_vector_kind,
             top_k=top_k,
             where=where,
         )
 
-    def search_text_to_mm_text(self, query: str, top_k: int = 8, where: Optional[Dict[str, Any]] = None) -> List[Hit]:
-        return self._search_clip_text_to_kind(
+    def search_text_to_mm_text(
+        self,
+        query: str,
+        top_k: int = 8,
+        where: Optional[Dict[str, Any]] = None,
+    ) -> List[Hit]:
+        """текст -> визуальное пространство -> поиск по mm_text"""
+        return self._search_mm_text_to_kind(
             query=query,
             vector_kind=self.mm_text_vector_kind,
             top_k=top_k,
             where=where,
         )
+
     def search_visual(self, query: str, top_k: int = 8, where: Optional[Dict[str, Any]] = None) -> List[Hit]:
         groups: List[List[Hit]] = []
         weights: List[float] = []
