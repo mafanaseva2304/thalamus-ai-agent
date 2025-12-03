@@ -76,55 +76,157 @@ class RecursiveChunker:
     def chunkize(self, blocks: List[TextBlock], base_meta: Dict) -> List[Chunk]:
         chunks: List[Chunk] = []
 
-        def emit(bucket: List[str], meta):
-            if not bucket: 
+        # накапливаемое состояние чанка
+        cur_text: str = ""
+        cur_meta: Optional[Dict] = None
+        cur_source_block_ids: List[str] = []
+        cur_page_from: Optional[int] = None
+        cur_page_to: Optional[int] = None
+        cur_section_path: List[str] = []
+
+        last_section_path: List[str] = []
+
+        def flush(force: bool = False) -> None:
+            """
+            сброс текущего чанка в список
+            force=True — сброс без overlap (при смене секции, 
+            перед заголовком, в конце документа)
+            """
+            nonlocal cur_text, cur_meta, cur_source_block_ids
+            nonlocal cur_page_from, cur_page_to, cur_section_path
+
+            text = (cur_text or "").strip()
+            if not text:
                 return
-            text = " ".join(bucket).strip()
-            if text:
-                chunks.append(_make_chunk(text, meta))
+
+            meta_base = cur_meta or base_meta
+            meta = meta_base | {
+                "page_from": cur_page_from,
+                "page_to": cur_page_to,
+                "section_path": cur_section_path,
+                "modality": "text",
+                "source_block_ids": cur_source_block_ids[:],
+            }
+            # chunk_type из cur_meta, если он там есть, иначе TEXT
+            if "chunk_type" not in meta:
+                meta["chunk_type"] = ChunkType.TEXT.value
+
+            chunks.append(_make_chunk(text, meta))
+
+            if self.overlap_chars > 0 and not force:
+                # хвост текста как overlap
+                tail = text[-self.overlap_chars :]
+                cur_text = tail
+                # только последний блок как источник overlap-а
+                if cur_source_block_ids:
+                    cur_source_block_ids = [cur_source_block_ids[-1]]
+                else:
+                    cur_source_block_ids = []
+            else:
+                cur_text = ""
+                cur_meta = None
+                cur_source_block_ids = []
+                cur_page_from = None
+                cur_page_to = None
+                cur_section_path = []
 
         for b in blocks:
-            base = base_meta | {
-                "page_from": b.page,
-                "page_to": b.page,
-                "section_path": b.section_path,
+            block_meta: Dict = base_meta | {
                 "chunk_type": ChunkType.HEADING.value if b.is_heading else ChunkType.TEXT.value,
-                "modality": "text",
             }
             if getattr(b, "meta", None):
                 for k, v in b.meta.items():
-                    if k not in base and v is not None:
-                        base[k] = v
-            
+                    if k not in block_meta and v is not None:
+                        block_meta[k] = v
+
+            b_section = b.section_path or last_section_path
+            if cur_text and b_section != last_section_path:
+                flush(force=True)
+            last_section_path = b_section[:]
+
+            # heading: всегда отдельный чанк и разрыв текущего текста
             if b.is_heading:
-                chunks.append(_make_chunk(b.text, base))
+                flush(force=True)
+                heading_meta: Dict = base_meta | {
+                    "page_from": b.page,
+                    "page_to": b.page,
+                    "section_path": b_section,
+                    "modality": "text",
+                    "chunk_type": ChunkType.HEADING.value,
+                    "source_block_ids": [b.block_id],
+                }
+                if getattr(b, "meta", None):
+                    for k, v in b.meta.items():
+                        if k not in heading_meta and v is not None:
+                            heading_meta[k] = v
+                chunks.append(_make_chunk(b.text or "", heading_meta))
                 continue
 
-            units = [b.text]
-            for sep in self.splits:
-                next_units: List[str] = []
-                for u in units:
-                    if len(u) <= self.limit_chars:
-                        next_units.append(u)
-                    else:
-                        next_units.extend([x for x in u.split(sep) if x])
-                units = next_units
+            text = (b.text or "").strip()
+            if not text:
+                continue
 
-            bucket: List[str] = []
-            cur = 0
-            for u in units:
-                if bucket and (cur + len(u) + 1) > self.limit_chars:
-                    emit(bucket, base)
-                    if self.overlap_chars > 0:
-                        joined = " ".join(bucket)
-                        tail = joined[-self.overlap_chars:]
-                        bucket = [tail]
-                        cur = len(tail)
+            if not cur_text:
+                cur_meta = block_meta
+                cur_section_path = b_section[:]
+                cur_page_from = b.page
+                cur_page_to = b.page
+            else:
+                # расширить диапазон страниц, если блок выходит за текущие пределы
+                if cur_page_from is None or b.page < cur_page_from:
+                    cur_page_from = b.page
+                if cur_page_to is None or b.page > cur_page_to:
+                    cur_page_to = b.page
+
+            # блок очень длинный — посекционный сплит (параграф/строка/слово)
+            pieces: List[str] = [text]
+            for sep in self.splits:
+                next_pieces: List[str] = []
+                for u in pieces:
+                    u = u.strip()
+                    if not u:
+                        continue
+                    if len(u) <= self.limit_chars:
+                        next_pieces.append(u)
                     else:
-                        bucket, cur = [], 0
-                bucket.append(u)
-                cur += len(u) + 1
-            emit(bucket, base)
+                        next_pieces.extend([x for x in u.split(sep) if x])
+                pieces = next_pieces
+
+            # последовательно добавить куски в текущий чанк,
+            # при переполнении — flush с overlap
+            for piece in pieces:
+                piece = piece.strip()
+                if not piece:
+                    continue
+
+                if not cur_text and cur_meta is None:
+                    cur_meta = block_meta
+                    cur_section_path = b_section[:]
+                    cur_page_from = b.page
+                    cur_page_to = b.page
+                    cur_source_block_ids = []
+
+                # проверить переполнение лимита
+                if cur_text and (len(cur_text) + 1 + len(piece) > self.limit_chars):
+                    flush(force=False)
+                    if not cur_text:
+                        cur_meta = block_meta
+                        cur_section_path = b_section[:]
+                        cur_page_from = b.page
+                        cur_page_to = b.page
+                        cur_source_block_ids = []
+
+                # добавить кусок в текущий буфер
+                cur_text = f"{cur_text} {piece}".strip() if cur_text else piece
+
+                # обновить информацию по источникам и страницам
+                if not cur_source_block_ids or cur_source_block_ids[-1] != b.block_id:
+                    cur_source_block_ids.append(b.block_id)
+                if cur_page_to is None or b.page > cur_page_to:
+                    cur_page_to = b.page
+
+        flush(force=True)
+
         return chunks
 
 
