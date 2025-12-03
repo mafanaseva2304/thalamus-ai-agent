@@ -86,6 +86,11 @@ class RecursiveChunker:
 
         last_section_path: List[str] = []
 
+        # pending-заголовок, который нужно один раз префиксовать
+        pending_heading_text: Optional[str] = None
+        pending_heading_section: List[str] = []
+        pending_heading_block_id: Optional[str] = None
+
         def flush(force: bool = False) -> None:
             """
             сброс текущего чанка в список
@@ -147,6 +152,8 @@ class RecursiveChunker:
             # heading: всегда отдельный чанк и разрыв текущего текста
             if b.is_heading:
                 flush(force=True)
+                heading_text = (b.text or "").strip()
+
                 heading_meta: Dict = base_meta | {
                     "page_from": b.page,
                     "page_to": b.page,
@@ -159,7 +166,20 @@ class RecursiveChunker:
                     for k, v in b.meta.items():
                         if k not in heading_meta and v is not None:
                             heading_meta[k] = v
-                chunks.append(_make_chunk(b.text or "", heading_meta))
+
+                # отдельный чанк с заголовком
+                chunks.append(_make_chunk(heading_text, heading_meta))
+
+                # запомним заголовок, чтобы префиксовать им первый текстовый чанк этой секции
+                if heading_text:
+                    pending_heading_text = heading_text
+                    pending_heading_section = b_section[:]
+                    pending_heading_block_id = b.block_id
+                else:
+                    pending_heading_text = None
+                    pending_heading_section = []
+                    pending_heading_block_id = None
+
                 continue
 
             text = (b.text or "").strip()
@@ -206,6 +226,15 @@ class RecursiveChunker:
                     cur_page_to = b.page
                     cur_source_block_ids = []
 
+                    # если есть pending-заголовок для этой секции — префиксуем его
+                    if pending_heading_text and b_section == pending_heading_section:
+                        cur_text = pending_heading_text
+                        if pending_heading_block_id:
+                            cur_source_block_ids.append(pending_heading_block_id)
+                        pending_heading_text = None
+                        pending_heading_section = []
+                        pending_heading_block_id = None
+
                 # проверить переполнение лимита
                 if cur_text and (len(cur_text) + 1 + len(piece) > self.limit_chars):
                     flush(force=False)
@@ -216,8 +245,15 @@ class RecursiveChunker:
                         cur_page_to = b.page
                         cur_source_block_ids = []
 
+                        # после мягкого flush-а заголовок уже точно не должен дублироваться,
+                        # он либо уже вставлен, либо нет
+                        # (pending_heading_* к этому моменту либо уже None, либо для другой секции)
+
                 # добавить кусок в текущий буфер
-                cur_text = f"{cur_text} {piece}".strip() if cur_text else piece
+                if cur_text:
+                    cur_text = f"{cur_text} {piece}".strip()
+                else:
+                    cur_text = piece
 
                 # обновить информацию по источникам и страницам
                 if not cur_source_block_ids or cur_source_block_ids[-1] != b.block_id:
@@ -228,7 +264,6 @@ class RecursiveChunker:
         flush(force=True)
 
         return chunks
-
 
 ### Semantic
 @dataclass
