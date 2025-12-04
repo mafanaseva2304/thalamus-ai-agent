@@ -110,7 +110,7 @@ class WeaviateGraphStore(GraphStore, GraphQuery):
                     Property(name="node_id", data_type=DataType.TEXT),
                     Property(name="props_json", data_type=DataType.TEXT),
                 ],
-                vector_config=Configure.Vectorizer.none(),
+                vectorizer_config=Configure.Vectorizer.none(),
             )
 
         if self.edge_class not in existing:
@@ -124,7 +124,7 @@ class WeaviateGraphStore(GraphStore, GraphQuery):
                     Property(name="dst_id", data_type=DataType.TEXT),
                     Property(name="props_json", data_type=DataType.TEXT),
                 ],
-                vector_config=Configure.Vectorizer.none(),
+                vectorizer_config=Configure.Vectorizer.none(),
             )
 
     #GraphStore
