@@ -76,7 +76,7 @@ class RAGPipeline:
     prompt_builder: PromptBuilder = field(default_factory=BasicPromptBuilder)
     max_context_chars: int = 10000  # лимит на диалоговую историю в промпте
     include_asset_uris_in_prompt: bool = False
-    default_retrieval_mode: str = "text" # ["mm"|"text"|"hybrid"|"images"|"none"]
+    default_retrieval_mode: str = "hybrid" # ["mm"|"text"|"hybrid"|"images"|"none"]
     hybrid_alpha: float = 0.5
 
     def _retrieve(

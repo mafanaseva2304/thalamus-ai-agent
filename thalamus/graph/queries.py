@@ -3,6 +3,8 @@ from typing import List, Optional, Iterable
 from .interfaces import GraphQuery, PathSpec, Step
 from .profile import Profile, get_active_profile
 
+#TODO: сделать универсальными под профиль которых из yml можно менять
+
 def _has_rel(prof: Profile, name: str, src: Optional[str]=None, dst: Optional[str]=None) -> bool:
     for r in prof.relations:
         if r.name != name: 
