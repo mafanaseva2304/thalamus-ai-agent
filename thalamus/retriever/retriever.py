@@ -215,8 +215,13 @@ class Retriever:
         out: List[Hit] = []
         for h in hits:
             text = (h.text or "").strip()
-            # если текста нет — оставляем как есть
-            if text:
+            m = h.meta or {}
+            modality = str(m.get("modality", "text")).lower()
+
+            # penalty только для основного текста, table/formula_context
+            apply_len_penalty = modality in ("text", "table", "formula_context")
+
+            if text and apply_len_penalty:
                 if self.min_chars > 0 and len(text) < self.min_chars:
                     # слишком короткий текст
                     continue
@@ -228,7 +233,7 @@ class Retriever:
                     # линейная интерполяция между short_coeff и 1.0
                     factor *= self.short_coeff + (1.0 - self.short_coeff) * ratio
                 # доп. penalty для заголовков
-                chunk_type = str(h.meta.get("chunk_type", "")).upper()
+                chunk_type = str(m.get("chunk_type", "")).upper()
                 if "HEADING" in chunk_type:
                     factor *= self.heading_penalty
 
