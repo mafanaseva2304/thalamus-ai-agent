@@ -53,8 +53,16 @@ def _apply_mmr(
         # недостаточно кандидатов с эмбеддингами для MMR
         return hits[:top_k]
 
+    # проверка согласованности размерностей эмбеддингов
+    vecs = [hits[i].vector for i in idx_with_vec]  # type: ignore[list-item]
+    dims = {len(v) for v in vecs if v is not None}
+    if len(dims) != 1:
+        # эмбеддинги из разных пространств (text vs image/mm_text) — корректный MMR невозможен
+        # безопасный fallback: вернуть первые top_k без диверсификации
+        return hits[:top_k]
+
     # нормированные эмбеддинги только для тех, у кого vector есть
-    emb = np.array([hits[i].vector for i in idx_with_vec], dtype=float)
+    emb = np.array(vecs, dtype=float)
     norms = np.linalg.norm(emb, axis=1, keepdims=True) + 1e-8
     emb = emb / norms
 
@@ -482,6 +490,8 @@ class Retriever:
         if not groups:
             return []
 
+        # здесь MMR не используем — это внутренний fusion визуальных под-каналов;
+        # MMR либо будет применен снаружи (search_visual), либо на глобальном уровне (search_mm)
         return _merge_and_rerank(
             groups,
             top_k=top_k,
@@ -494,13 +504,6 @@ class Retriever:
             mmr_lambda=None,
             mmr_max_candidates=None,
         )
-
-    # === публичные методы поиска ===
-    # В них уже включены:
-    #  - oversampling (через raw-методы)
-    #  - length-penalty
-    #  - MMR (если enable_mmr=True) на нужном уровне
-    #  - финальная обрезка по top_k
 
     # текст -> текст (e5)
     def search_text(
@@ -631,9 +634,16 @@ class Retriever:
         - fusion image + mm_text (через _search_visual_raw)
         - при необходимости MMR поверх fused-выдачи (один раз)
         """
+        # для MMR есть смысл взять кандидатов не меньше mmr_max_candidates
+        candidate_k = (
+            max(top_k, self.mmr_max_candidates)
+            if self.enable_mmr and self.mmr_max_candidates > 0
+            else top_k
+        )
+
         hits = self._search_visual_raw(
             query=query,
-            top_k=top_k,
+            top_k=candidate_k,
             where=where,
         )
 
@@ -654,10 +664,22 @@ class Retriever:
         where: Optional[Dict[str, Any]] = None,
         alpha: float = 0.5,
     ) -> List[Hit]:
+        """мультимодальный поиск:
+        - текстовый канал: hybrid text (BM25 + вектор)
+        - визуальный канал: fusion image + mm_text
+        - глобальный fusion + reranker + MMR
+        """
+        # число кандидатов на канал для глобального MMR
+        candidate_k = (
+            max(top_k, self.mmr_max_candidates)
+            if self.enable_mmr and self.mmr_max_candidates > 0
+            else top_k
+        )
+
         # текстовый канал: raw, без MMR (MMR глобальный)
         text_hits = self._search_text_hybrid_raw(
             query=query,
-            top_k=top_k,
+            top_k=candidate_k,
             alpha=alpha,
             where=where,
             vector_kind=None,
@@ -666,7 +688,7 @@ class Retriever:
         # визуальный канал: raw, без MMR (MMR глобальный)
         visual_hits = self._search_visual_raw(
             query=query,
-            top_k=top_k,
+            top_k=candidate_k,
             where=where,
         )
 
@@ -684,6 +706,7 @@ class Retriever:
         if not groups:
             return []
 
+        # здесь MMR применяется один раз — после fusion text+visual
         return _merge_and_rerank(
             groups,
             top_k=top_k,
