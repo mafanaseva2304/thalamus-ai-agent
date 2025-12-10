@@ -74,10 +74,33 @@ class RAGPipeline:
     retriever: Retriever
     llm: ChatLLM
     prompt_builder: PromptBuilder = field(default_factory=BasicPromptBuilder)
+
     max_context_chars: int = 10000  # лимит на диалоговую историю в промпте
     include_asset_uris_in_prompt: bool = False
     default_retrieval_mode: str = "hybrid" # ["mm"|"text"|"hybrid"|"images"|"none"]
     hybrid_alpha: float = 0.5
+
+    refusal_threshold: Optional[float] = None
+    min_confident_hits: int = 1
+    refusal_phrases: List[str] = field(default_factory=lambda: [
+        "Извините, я не нашел надежной информации по вашему вопросу.",
+        "Не могу ответить уверенно — в базе знаний недостаточно контекста.",
+        "По доступным документам я не могу дать точный ответ.",
+    ])
+
+    def _check_confidence(self, hits: List[Hit]) -> Optional[str]:
+        """return текст отказа или None, если уверенность достаточна"""
+        if self.refusal_threshold is None:
+            return None
+        if not hits:
+            # совсем ничего не нашли
+            import random
+            return random.choice(self.refusal_phrases)
+        confident = [h for h in hits if float(h.score) >= self.refusal_threshold]
+        if len(confident) < self.min_confident_hits:
+            import random
+            return random.choice(self.refusal_phrases)
+        return None
 
     def _retrieve(
         self,
@@ -136,6 +159,16 @@ class RAGPipeline:
             dialog_context: Optional[str] = None, max_tokens: int = 512,
             retrieval_mode: Optional[str] = None) -> Dict[str, Any]:
         hits = self._retrieve(query, top_k=top_k, filters=filters, retrieval_mode=retrieval_mode)
+        refusal = self._check_confidence(hits)
+        if refusal is not None:
+            # отказ без вызова LLM
+            return {
+                "query": query,
+                "answer": refusal,
+                "context_used": len(hits),
+                "sources": _format_sources(hits),
+            }
+        
         messages = self._build_messages(query, hits, dialog_context, retrieval_mode)
         answer = self.llm.generate(messages, max_tokens=max_tokens)
         return {
@@ -152,6 +185,14 @@ class RAGPipeline:
         sources = _format_sources(hits)
         yield {"type": "sources", "data": sources}
 
+        # проверка уверенности перед вызовом LLM
+        refusal = self._check_confidence(hits)
+        if refusal is not None:
+            # Отказ без вызова LLM
+            yield {"type": "chunk", "data": refusal}
+            yield {"type": "end", "data": None}
+            return
+        
         messages = self._build_messages(query, hits, dialog_context, retrieval_mode)
         async for chunk in self.llm.astream(messages, max_tokens=max_tokens, session_id=session_id):
             yield {"type": "chunk", "data": chunk}
