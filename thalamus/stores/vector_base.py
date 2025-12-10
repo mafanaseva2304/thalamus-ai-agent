@@ -41,7 +41,13 @@ class VectorStore(ABC):
               query_embedding: List[float],
               k: int,
               where: Optional[Dict[str, Any]] = None,
-              vector_kind: Optional[str] = None) -> List[Hit]: ...
+              vector_kind: Optional[str] = None,
+              return_vectors: bool = False) -> List[Hit]:
+        """
+        если return_vectors=True, реализация должна проставить Hit.vector
+        эмбеддингом соответствующего vector_kind (или оставить None, если недоступно)
+        """
+        ...
     
     @abstractmethod
     def hybrid_query(self,
@@ -50,4 +56,10 @@ class VectorStore(ABC):
                      k: int,
                      vector_kind: Optional[str] = None,
                      alpha: float = 0.5,
-                     where: Optional[Dict[str, Any]] = None) -> List[Hit]: ...
+                     where: Optional[Dict[str, Any]] = None,
+                     return_vectors: bool = False) -> List[Hit]:
+        """
+        если return_vectors=True, реализация должна проставить Hit.vector
+        эмбеддингом векторного компонента (обычно text-эмбеддинг)
+        """
+        ...

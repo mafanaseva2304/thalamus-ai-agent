@@ -2,13 +2,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List, Dict, Any, Optional
 import math
+import numpy as np
 
 from .reranker import Reranker
 from .embedder import Embeddings
 from ..stores.vector_base import VectorStore
 from ..schemas.retrieval import Hit
 
-#TODO: добавить mmr
 
 def _normalize_scores(scores: List[float], method: str = "minmax") -> List[float]:
     """нормализация скоров внутри одного канала"""
@@ -31,7 +31,87 @@ def _normalize_scores(scores: List[float], method: str = "minmax") -> List[float
         return [1.0 for _ in scores]
     return [(s - mn) / (mx - mn) for s in scores]
 
-#TODO: уйти от ключа weaviate_uuid - один стор же
+
+def _apply_mmr(
+    hits: List[Hit],
+    top_k: int,
+    lambda_mmr: float = 0.5,
+) -> List[Hit]:
+    """
+    Maximal Marginal Relevance поверх уже отсортированного списка hits
+    предполагается, что hits отсортированы по релевантности (score убывает)
+    - relevance ~ позиция в списке (чем выше, тем релевантнее)
+    - diversity ~ косинусное сходство эмбеддингов Hit.vector
+    """
+    n = len(hits)
+    if n <= 1 or top_k <= 1:
+        return hits[:top_k]
+
+    # индексы кандидатов, у которых есть вектор
+    idx_with_vec = [i for i, h in enumerate(hits) if h.vector is not None]
+    if len(idx_with_vec) <= 1:
+        # недостаточно кандидатов с эмбеддингами для MMR
+        return hits[:top_k]
+
+    # нормированные эмбеддинги только для тех, у кого vector есть
+    emb = np.array([hits[i].vector for i in idx_with_vec], dtype=float)
+    norms = np.linalg.norm(emb, axis=1, keepdims=True) + 1e-8
+    emb = emb / norms
+
+    # relevance: используем порядок в исходном списке
+    # hits уже отсортированы по "лучше -> хуже":
+    # rank(i) = позиция в списке (0..n-1), rel(i) = n - rank(i)
+    ranks = {i: n - i for i in range(n)}
+
+    selected_local: List[int] = []
+    remaining_local: List[int] = list(range(len(idx_with_vec)))
+
+    # первый — самый релевантный (минимальный индекс в hits)
+    first_global = min(idx_with_vec, key=lambda gi: gi)
+    first_local = idx_with_vec.index(first_global)
+    selected_local.append(first_local)
+    remaining_local.remove(first_local)
+
+    def _mmr_score(local_idx: int) -> float:
+        global_idx = idx_with_vec[local_idx]
+        rel = float(ranks[global_idx])
+        if not selected_local:
+            return rel
+        # максимальное сходство с уже выбранными
+        sim = max(float(emb[local_idx] @ emb[s]) for s in selected_local)
+        return lambda_mmr * rel - (1.0 - lambda_mmr) * sim
+
+    target = min(top_k, len(idx_with_vec))
+
+    while len(selected_local) < target and remaining_local:
+        best_loc: Optional[int] = None
+        best_score = -1e9
+        for loc in remaining_local:
+            score = _mmr_score(loc)
+            if score > best_score:
+                best_score = score
+                best_loc = loc
+        selected_local.append(best_loc)  # type: ignore[arg-type]
+        remaining_local.remove(best_loc)  # type: ignore[arg-type]
+
+    # глобальные индексы выбранных MMR кандидатов
+    selected_global = [idx_with_vec[loc] for loc in selected_local]
+
+    # дальше добавляем остальные в исходном порядке
+    result_indices: List[int] = []
+    for i in range(n):
+        if i in selected_global:
+            result_indices.append(i)
+    for i in range(n):
+        if i not in selected_global:
+            result_indices.append(i)
+        if len(result_indices) >= top_k:
+            break
+
+    return [hits[i] for i in result_indices[:top_k]]
+
+
+# TODO: уйти от ключа weaviate_uuid — один стор же
 def _merge_and_rerank(
     hits_groups: List[List[Hit]],
     top_k: int,
@@ -41,16 +121,19 @@ def _merge_and_rerank(
     group_weights: Optional[List[float]] = None,
     enable_norm: bool = True,
     norm_method: str = "minmax",   # "minmax" | "softmax" | "none"
+    mmr_lambda: Optional[float] = None,
+    mmr_max_candidates: Optional[int] = None,
 ) -> List[Hit]:
     """объединяет несколько каналов
       - нормализует скоры внутри канала
       - умножает на вес канала
       - суммирует по одному id (thid/weaviate_uuid)
       - опционально прогоняет через reranker
+      - опционально применяет MMR к fused-выдаче
     """
     if not hits_groups:
         return []
-    
+
     # подогнать длину weights под количество групп
     n_groups = len(hits_groups)
     if not group_weights or len(group_weights) != n_groups:
@@ -64,32 +147,43 @@ def _merge_and_rerank(
             continue
 
         raw_scores = [h.score for h in group]
-        norm_scores = (
-            _normalize_scores(raw_scores, method=norm_method if enable_norm else "none")
+        norm_scores = _normalize_scores(
+            raw_scores, method=norm_method if enable_norm else "none"
         )
         w = group_weights[gi]
 
         for h, n_s in zip(group, norm_scores):
-            key = h.id or h.meta.get("thid") or h.meta.get("weaviate_uuid") or f"anon_{id(h)}"
+            key = (
+                h.id
+                or h.meta.get("thid")
+                or h.meta.get("weaviate_uuid")
+                or f"anon_{id(h)}"
+            )
             contrib = n_s * w
 
             if key not in combined:
                 combined[key] = h
                 fused_scores[key] = contrib
             else:
-                # выбрать репрезентативный Hit (макс исх score)
+                # выбрать репрезентативный Hit (макс исходный score)
                 if h.score > combined[key].score:
                     combined[key] = h
                 fused_scores[key] += contrib
 
     merged = list(combined.values())
+
     # прописываем финальный fused_score в Hit.score
     for h in merged:
-        key = h.id or h.meta.get("thid") or h.meta.get("weaviate_uuid") or f"anon_{id(h)}"
+        key = (
+            h.id
+            or h.meta.get("thid")
+            or h.meta.get("weaviate_uuid")
+            or f"anon_{id(h)}"
+        )
         if key in fused_scores:
             h.score = fused_scores[key]
 
-    # опциональный reranker
+    # опциональный reranker (cross-encoder)
     if reranker and query_text and merged:
         base = merged
         if rerank_max_candidates is not None and rerank_max_candidates > 0:
@@ -99,7 +193,17 @@ def _merge_and_rerank(
         order = reranker.rerank(query_text, [h.text for h in base], top_k=None)
         merged = [base[i] for i in order]
 
+    # сортировка по score после fusion + rerank
     merged_sorted = sorted(merged, key=lambda x: x.score, reverse=True)
+
+    # опциональный MMR на fused-выдаче (глобальная диверсификация)
+    if mmr_lambda is not None and merged_sorted:
+        candidates = merged_sorted
+        if mmr_max_candidates is not None and mmr_max_candidates > 0:
+            candidates = merged_sorted[:mmr_max_candidates]
+        mmr_k = min(top_k, len(candidates))
+        return _apply_mmr(candidates, top_k=mmr_k, lambda_mmr=mmr_lambda)
+
     return merged_sorted[:top_k]
 
 
@@ -116,7 +220,7 @@ class Retriever:
     image_vector_kind: str = "image"
     mm_text_vector_kind: str = "mm_text"
 
-    #length-aware penalty настройки
+    # length-aware penalty настройки
     enable_length_penalty: bool = False
     min_chars: int = 0                  # мин длина текста; короче — выкинутся из выдачи
     length_ref_chars: int = 200         # len, когда текст "достаточно длинный"
@@ -128,7 +232,12 @@ class Retriever:
     retrieval_max_k: int = 100           # жесткий макс k при запросе к стору
     rerank_max_candidates: int = 50      # макс документов для кросс-энкодера
 
-    # нормализаци и веса каналов
+    # MMR
+    enable_mmr: bool = False            # использовать ли MMR
+    mmr_lambda: float = 0.5             # баланс релевантность (1.0) / diversity (0.0)
+    mmr_max_candidates: int = 20        # сколько кандидатов отдавать в MMR
+
+    # нормализация и веса каналов
     enable_score_normalization: bool = True
     score_norm_method: str = "minmax"    # "minmax" | "softmax" | "none"
 
@@ -199,18 +308,17 @@ class Retriever:
             k = top_k
         return k
 
-    ### length-aware rerank helpers
-    def _apply_length_penalty(self, hits: List[Hit], top_k: int) -> List[Hit]:
+    def _apply_length_penalty(self, hits: List[Hit]) -> List[Hit]:
         """применяет length-aware penalty к score и пересортировывает выдачу
-        - если enable_length_penalty=False -> возвращаем как есть
+        - если enable_length_penalty=False -> просто сортируем по score
         - если текст короче min_chars -> выкидываем hit
-        - для остальных:
-            score *= f(len(text)) * heading_factor
+        - для остальных: score *= f(len(text)) * heading_factor
         """
-        if not self.enable_length_penalty:
-            return hits[:top_k]
         if not hits:
             return hits
+
+        if not self.enable_length_penalty:
+            return sorted(hits, key=lambda x: x.score, reverse=True)
 
         out: List[Hit] = []
         for h in hits:
@@ -239,26 +347,38 @@ class Retriever:
 
                 h.score *= factor
 
-            # если текста нет — не трогаем score
             out.append(h)
 
-        # пересортировка по скору и обрезка
-        out_sorted = sorted(out, key=lambda x: x.score, reverse=True)
-        return out_sorted[:top_k]
+        return sorted(out, key=lambda x: x.score, reverse=True)
 
-    ### поиск
-
-    # текст -> текст (e5)
-    def search_text(self, query: str, top_k: int = 8, where: Optional[Dict[str, Any]] = None, vector_kind: str = "text") -> List[Hit]:
+    def _search_text_raw(
+        self,
+        query: str,
+        top_k: int,
+        where: Optional[Dict[str, Any]],
+        vector_kind: str = "text",
+    ) -> List[Hit]:
         qv = self.embedder.embed_query_text([query])[0]
         vk = self._resolve_text_vector_kind(vector_kind)
         store_k = self._calc_store_k(top_k)
-        hits = self.store.query(qv, k=store_k, where=where, vector_kind=vk)
-        return self._apply_length_penalty(hits, top_k=top_k)
-    
-    # гибрид BM25 + вектора по тексту
-    def search_text_hybrid(self, query: str, top_k: int = 8, alpha: float = 0.5,
-                           where: Optional[Dict[str, Any]] = None, vector_kind: Optional[str] = None) -> List[Hit]:
+        hits = self.store.query(
+            qv,
+            k=store_k,
+            where=where,
+            vector_kind=vk,
+            return_vectors=self.enable_mmr,
+        )
+        hits = self._apply_length_penalty(hits)
+        return hits
+
+    def _search_text_hybrid_raw(
+        self,
+        query: str,
+        top_k: int,
+        alpha: float,
+        where: Optional[Dict[str, Any]],
+        vector_kind: Optional[str],
+    ) -> List[Hit]:
         qv = self.embedder.embed_query_text([query])[0]
         vk = self._resolve_text_vector_kind(vector_kind)
         store_k = self._calc_store_k(top_k)
@@ -269,11 +389,17 @@ class Retriever:
             alpha=alpha,
             where=where,
             vector_kind=vk,
+            return_vectors=self.enable_mmr,
         )
-        return self._apply_length_penalty(hits, top_k=top_k)
+        hits = self._apply_length_penalty(hits)
+        return hits
 
-    # изображение -> изображения (near duplicate / визуально близкие контексты)
-    def search_image(self, image_path: str, top_k: int = 8, where: Optional[Dict[str, Any]] = None) -> List[Hit]:
+    def _search_image_raw(
+        self,
+        image_path: str,
+        top_k: int,
+        where: Optional[Dict[str, Any]],
+    ) -> List[Hit]:
         if not hasattr(self.embedder, "embed_image"):
             return []
         vk = self._require_vector_kind(self.image_vector_kind)
@@ -281,9 +407,17 @@ class Retriever:
             return []
         qv = self.embedder.embed_image([image_path])[0]  # type: ignore[attr-defined]
         store_k = self._calc_store_k(top_k)
-        return self.store.query(qv, k=store_k, where=where, vector_kind=vk)
-    
-    def _search_mm_text_to_kind(
+        hits = self.store.query(
+            qv,
+            k=store_k,
+            where=where,
+            vector_kind=vk,
+            return_vectors=self.enable_mmr,
+        )
+        # для чисто визуального поиска length-penalty обычно не применяем
+        return sorted(hits, key=lambda x: x.score, reverse=True)
+
+    def _search_mm_text_to_kind_raw(
         self,
         query: str,
         vector_kind: str,
@@ -301,52 +435,46 @@ class Retriever:
         if vk is None:
             return []
 
-        # текст -> визуальное пространство (SigLIP / CLIP)
         qv = self.embedder.embed_mm_text([query])[0]  # type: ignore[attr-defined]
         store_k = self._calc_store_k(top_k)
-        hits = self.store.query(qv, k=store_k, where=where, vector_kind=vk)
-        return self._apply_length_penalty(hits, top_k=top_k)
+        hits = self.store.query(
+            qv,
+            k=store_k,
+            where=where,
+            vector_kind=vk,
+            return_vectors=self.enable_mmr,
+        )
+        hits = self._apply_length_penalty(hits)
+        return hits
 
-    def search_text_to_images(
+    def _search_visual_raw(
         self,
         query: str,
-        top_k: int = 8,
-        where: Optional[Dict[str, Any]] = None,
+        top_k: int,
+        where: Optional[Dict[str, Any]],
     ) -> List[Hit]:
-        """текст -> визуальное пространство -> поиск по image"""
-        return self._search_mm_text_to_kind(
-            query=query,
-            vector_kind=self.image_vector_kind,
-            top_k=top_k,
-            where=where,
-        )
-
-    def search_text_to_mm_text(
-        self,
-        query: str,
-        top_k: int = 8,
-        where: Optional[Dict[str, Any]] = None,
-    ) -> List[Hit]:
-        """текст -> визуальное пространство -> поиск по mm_text"""
-        return self._search_mm_text_to_kind(
-            query=query,
-            vector_kind=self.mm_text_vector_kind,
-            top_k=top_k,
-            where=where,
-        )
-
-    def search_visual(self, query: str, top_k: int = 8, where: Optional[Dict[str, Any]] = None) -> List[Hit]:
+        """Визуальный канал как единый список (fusion image + mm_text), без MMR."""
         groups: List[List[Hit]] = []
         weights: List[float] = []
 
         if self.use_images:
-            img_hits = self.search_text_to_images(query, top_k=top_k, where=where)
+            img_hits = self._search_mm_text_to_kind_raw(
+                query=query,
+                vector_kind=self.image_vector_kind,
+                top_k=top_k,
+                where=where,
+            )
             if img_hits:
                 groups.append(img_hits)
                 weights.append(self.weight_image)
 
         if self.use_mm_text:
-            mm_hits = self.search_text_to_mm_text(query, top_k=top_k, where=where)
+            mm_hits = self._search_mm_text_to_kind_raw(
+                query=query,
+                vector_kind=self.mm_text_vector_kind,
+                top_k=top_k,
+                where=where,
+            )
             if mm_hits:
                 groups.append(mm_hits)
                 weights.append(self.weight_mm_text)
@@ -363,14 +491,184 @@ class Retriever:
             group_weights=weights,
             enable_norm=self.enable_score_normalization,
             norm_method=self.score_norm_method,
+            mmr_lambda=None,
+            mmr_max_candidates=None,
         )
-    
-    # комбинированный: сначала текст -> текст, параллельно текст -> изображения, объединить, опционально переранжировать
-    def search_mm(self, query: str, top_k: int = 8, where: Optional[Dict[str, Any]] = None, alpha: float = 0.5) -> List[Hit]:
-        text_hits = self.search_text_hybrid(
-            query, top_k=top_k, alpha=alpha, where=where, vector_kind=None
+
+    # === публичные методы поиска ===
+    # В них уже включены:
+    #  - oversampling (через raw-методы)
+    #  - length-penalty
+    #  - MMR (если enable_mmr=True) на нужном уровне
+    #  - финальная обрезка по top_k
+
+    # текст -> текст (e5)
+    def search_text(
+        self,
+        query: str,
+        top_k: int = 8,
+        where: Optional[Dict[str, Any]] = None,
+        vector_kind: str = "text",
+    ) -> List[Hit]:
+        hits = self._search_text_raw(
+            query=query,
+            top_k=top_k,
+            where=where,
+            vector_kind=vector_kind,
         )
-        visual_hits = self.search_visual(query, top_k=top_k, where=where)
+
+        if self.enable_mmr and hits:
+            candidates = hits
+            if self.mmr_max_candidates > 0:
+                candidates = hits[: self.mmr_max_candidates]
+            k = min(top_k, len(candidates))
+            hits = _apply_mmr(candidates, top_k=k, lambda_mmr=self.mmr_lambda)
+
+        return hits[:top_k]
+
+    # гибрид BM25 + вектора по тексту
+    def search_text_hybrid(
+        self,
+        query: str,
+        top_k: int = 8,
+        alpha: float = 0.5,
+        where: Optional[Dict[str, Any]] = None,
+        vector_kind: Optional[str] = None,
+    ) -> List[Hit]:
+        hits = self._search_text_hybrid_raw(
+            query=query,
+            top_k=top_k,
+            alpha=alpha,
+            where=where,
+            vector_kind=vector_kind,
+        )
+
+        if self.enable_mmr and hits:
+            candidates = hits
+            if self.mmr_max_candidates > 0:
+                candidates = hits[: self.mmr_max_candidates]
+            k = min(top_k, len(candidates))
+            hits = _apply_mmr(candidates, top_k=k, lambda_mmr=self.mmr_lambda)
+
+        return hits[:top_k]
+
+    # изображение -> изображения (near duplicate / визуально близкие контексты)
+    def search_image(
+        self,
+        image_path: str,
+        top_k: int = 8,
+        where: Optional[Dict[str, Any]] = None,
+    ) -> List[Hit]:
+        hits = self._search_image_raw(
+            image_path=image_path,
+            top_k=top_k,
+            where=where,
+        )
+
+        if self.enable_mmr and hits:
+            candidates = hits
+            if self.mmr_max_candidates > 0:
+                candidates = hits[: self.mmr_max_candidates]
+            k = min(top_k, len(candidates))
+            hits = _apply_mmr(candidates, top_k=k, lambda_mmr=self.mmr_lambda)
+
+        return hits[:top_k]
+
+    def search_text_to_images(
+        self,
+        query: str,
+        top_k: int = 8,
+        where: Optional[Dict[str, Any]] = None,
+    ) -> List[Hit]:
+        """Текст -> визуальное пространство -> поиск по image (одномодальный visual)."""
+        hits = self._search_mm_text_to_kind_raw(
+            query=query,
+            vector_kind=self.image_vector_kind,
+            top_k=top_k,
+            where=where,
+        )
+
+        if self.enable_mmr and hits:
+            candidates = hits
+            if self.mmr_max_candidates > 0:
+                candidates = hits[: self.mmr_max_candidates]
+            k = min(top_k, len(candidates))
+            hits = _apply_mmr(candidates, top_k=k, lambda_mmr=self.mmr_lambda)
+
+        return hits[:top_k]
+
+    def search_text_to_mm_text(
+        self,
+        query: str,
+        top_k: int = 8,
+        where: Optional[Dict[str, Any]] = None,
+    ) -> List[Hit]:
+        """Текст -> визуальное пространство -> поиск по mm_text (одномодальный visual)."""
+        hits = self._search_mm_text_to_kind_raw(
+            query=query,
+            vector_kind=self.mm_text_vector_kind,
+            top_k=top_k,
+            where=where,
+        )
+
+        if self.enable_mmr and hits:
+            candidates = hits
+            if self.mmr_max_candidates > 0:
+                candidates = hits[: self.mmr_max_candidates]
+            k = min(top_k, len(candidates))
+            hits = _apply_mmr(candidates, top_k=k, lambda_mmr=self.mmr_lambda)
+
+        return hits[:top_k]
+
+    def search_visual(
+        self,
+        query: str,
+        top_k: int = 8,
+        where: Optional[Dict[str, Any]] = None,
+    ) -> List[Hit]:
+        """
+        Визуальный search для режима retrieval_mode="images":
+        - fusion image + mm_text (через _search_visual_raw)
+        - при необходимости MMR поверх fused-выдачи (один раз)
+        """
+        hits = self._search_visual_raw(
+            query=query,
+            top_k=top_k,
+            where=where,
+        )
+
+        if self.enable_mmr and hits:
+            candidates = hits
+            if self.mmr_max_candidates > 0:
+                candidates = hits[: self.mmr_max_candidates]
+            k = min(top_k, len(candidates))
+            hits = _apply_mmr(candidates, top_k=k, lambda_mmr=self.mmr_lambda)
+
+        return hits[:top_k]
+
+    # комбинированный: текстовый канал + визуальный канал, с глобальным fusion и MMR
+    def search_mm(
+        self,
+        query: str,
+        top_k: int = 8,
+        where: Optional[Dict[str, Any]] = None,
+        alpha: float = 0.5,
+    ) -> List[Hit]:
+        # текстовый канал: raw, без MMR (MMR глобальный)
+        text_hits = self._search_text_hybrid_raw(
+            query=query,
+            top_k=top_k,
+            alpha=alpha,
+            where=where,
+            vector_kind=None,
+        )
+
+        # визуальный канал: raw, без MMR (MMR глобальный)
+        visual_hits = self._search_visual_raw(
+            query=query,
+            top_k=top_k,
+            where=where,
+        )
 
         groups: List[List[Hit]] = []
         weights: List[float] = []
@@ -384,7 +682,7 @@ class Retriever:
             weights.append(self.weight_visual_channel)
 
         if not groups:
-            return []  
+            return []
 
         return _merge_and_rerank(
             groups,
@@ -395,8 +693,15 @@ class Retriever:
             group_weights=weights,
             enable_norm=self.enable_score_normalization,
             norm_method=self.score_norm_method,
+            mmr_lambda=self.mmr_lambda if self.enable_mmr else None,
+            mmr_max_candidates=self.mmr_max_candidates,
         )
-    
-    def search(self, query: str, top_k: int = 8, where: Optional[Dict[str, Any]] = None) -> List[Hit]:
-        # default: multimodal
+
+    def search(
+        self,
+        query: str,
+        top_k: int = 8,
+        where: Optional[Dict[str, Any]] = None,
+    ) -> List[Hit]:
+        # default: мультимодальный поиск
         return self.search_mm(query, top_k=top_k, where=where, alpha=0.5)
