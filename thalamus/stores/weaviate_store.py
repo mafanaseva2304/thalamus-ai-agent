@@ -279,10 +279,14 @@ class WeaviateStore(VectorStore):
         k: int,
         where: Optional[Dict[str, Any]] = None,
         vector_kind: Optional[str] = None,  # имя named vector при мультимодальности
+        return_vectors: bool = False,
     ) -> List[Hit]:
+        """
+        Если return_vectors=True, пытаемся проставить Hit.vector эмбеддингом того же vector_kind
+        """
         # если named vectors есть, но vector_kind не указан — взять первый по алфавиту, чтобы не падать
         #TODO: (наверное стоит поставить 'text' дефолт)
-        target = None
+        target: Optional[str] = None
         if self._is_named_vectors():
             if vector_kind:
                 target = vector_kind
@@ -297,22 +301,35 @@ class WeaviateStore(VectorStore):
             target_vector=target,
             filters=flt,
             return_metadata=MetadataQuery(distance=True),
+            include_vector=return_vectors,
         )
 
         hits: List[Hit] = []
         for o in res.objects or []:
-            meta = json.loads((o.properties.get("meta_json") or "{}"))
-            text = o.properties.get("text") or ""
+            props = o.properties or {}
+            meta = json.loads((props.get("meta_json") or "{}"))
+            text = props.get("text") or ""
             dist = float(o.metadata.distance or 0.0)
             score = max(0.0, 1.0 - dist)
-            thid = o.properties.get("thid") or ""
+            thid = props.get("thid") or ""
             try:
                 wv_uuid = str(o.uuid) if getattr(o, "uuid", None) is not None else None
             except Exception:
                 wv_uuid = None
             if wv_uuid is not None:
                 meta.setdefault("weaviate_uuid", wv_uuid)   # достать именно weaviate-UUID
-            hits.append(Hit(id=thid, text=text, meta=meta, score=score))
+            
+            vec: Optional[List[float]] = None
+            if return_vectors:
+                v = getattr(o, "vector", None)
+                # для named-vectors вектор может быть dict{name -> vector}
+                if isinstance(v, dict) and target is not None:
+                    v = v.get(target)
+                if v is not None:
+                    vec = list(v)
+            
+            hits.append(Hit(id=thid, text=text, meta=meta, score=score, vector=vec))
+        
         return hits
     
     def hybrid_query(
@@ -323,8 +340,9 @@ class WeaviateStore(VectorStore):
         vector_kind: Optional[str] = None,
         alpha: float = 0.5,
         where: Optional[Dict[str, Any]] = None,
+        return_vectors: bool = False,
     ) -> List[Hit]:
-        target = None
+        target: Optional[str] = None
         if self._is_named_vectors():
             if vector_kind:
                 target = vector_kind
@@ -341,6 +359,7 @@ class WeaviateStore(VectorStore):
             limit=k,
             filters=flt,
             return_metadata=MetadataQuery(score=True, distance=True),
+            include_vector=return_vectors,
         )
 
         hits: List[Hit] = []
@@ -349,11 +368,22 @@ class WeaviateStore(VectorStore):
             text = o.properties.get("text") or ""
             score = float(o.metadata.score or 0.0)
             thid = o.properties.get("thid") or ""
+
             try:
                 wv_uuid = str(o.uuid) if getattr(o, "uuid", None) is not None else None
             except Exception:
                 wv_uuid = None
             if wv_uuid is not None:
-                meta.setdefault("weaviate_uuid", wv_uuid)   # достать именно weaviate-UUID
-            hits.append(Hit(id=thid, text=text, meta=meta, score=score))
+                meta.setdefault("weaviate_uuid", wv_uuid)
+
+            vec: Optional[List[float]] = None
+            if return_vectors:
+                v = getattr(o, "vector", None)
+                if isinstance(v, dict) and target is not None:
+                    v = v.get(target)
+                if v is not None:
+                    vec = list(v)
+
+            hits.append(Hit(id=thid, text=text, meta=meta, score=score, vector=vec))
+
         return hits
