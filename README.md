@@ -1,6 +1,6 @@
 # Thalamus
 
-**Thalamus** — ядро для построения RAG‑ассистентов и технических помощников
+**Thalamus** — ядро для построения ассистентов, агентов и технических помощников
 
 ---
 
@@ -55,13 +55,14 @@ pip install -e ".[dev]"            # pytest, mypy, ruff, black и др.
 - **`thalamus.processing`** — чтение и нормализация документов (PDF/DOCX/MD/TXT), OCR, разбиение на чанки
 - **`thalamus.ingest`** — загрузка корпусов (`*.jsonl`), детерминированные `chunk_id`, санитаризация метаданных
 - **`thalamus.stores`** — единый интерфейс `VectorStore` и адаптеры для Chroma, Qdrant, Weaviate
-- **`thalamus.retriever`** — эмбеддинги (sentence-transformers), поиск по векторному стору, опциональный reranker
+- **`thalamus.retriever`** — эмбеддинги (sentence-transformers), поиск по векторному стору, опционально: reranker, доп. фильтрация, MMR
 - **`thalamus.mm`** — мультимодальные эмбеддинги (текст/изображения) на базе `open-clip-torch`
 - **`thalamus.llm`** — OpenAI‑совместимый LLM‑клиент, билдеры промтов и вспомогательные утилиты
 - **`thalamus.pipelines`** — готовые пайплайны `IngestPipeline` и `RAGPipeline`
 - **`thalamus.graph`** — граф знаний с Parquet‑backend, YAML‑профилями и утилитами запросов по графу
 - **`thalamus.sessions`** — `SessionManager` для управления диалоговыми сессиями и их очисткой
-- **`thalamus.orchestration`** — базовые строительные блоки для оркестраторов и агентных сценариев
+- **`thalamus.orchestration`** — базовые блоки оркестратора: контекст -> план -> исполнение (sync/stream)
+- **`thalamus.agent`** — агентный слой: инструменты, события, MCP-tool адаптер
 - **`thalamus.schemas`** — общие схемы данных (ChunkRecord, Hit и др.) для обмена между модулями
 
 ---
@@ -73,6 +74,10 @@ pip install -e ".[dev]"            # pytest, mypy, ruff, black и др.
 
 Рекомендуемый порядок знакомства:
 
-1. Прочитать обзор в `docs/overview.md` (идея и архитектура Thalamus)
-2. Посмотреть быстрый старт по ingest и retrieval (`docs/getting_started_ingest.md`, `docs/getting_started_rag.md`)
-3. При необходимости — разделы про граф (`docs/graph/*.md`) и оркестрацию (`docs/orchestration/*.md`)
+1. Прочитать общий обзор в `docs/index.md`
+2. RAG-пайплайн: `docs/pipelines/rag.md`
+3. Граф знаний: `docs/graph/index.md`
+4. LLM / prompts / streaming: `docs/llm/index.md`
+5. Sessions (история диалога): `docs/sessions/index.md`
+6. Orchestration / Agent: `docs/orchestration/index.md`, `docs/agent/index.md`
+7. Vector stores: `docs/stores/index.md`
