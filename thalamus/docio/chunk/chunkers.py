@@ -1,88 +1,77 @@
 from __future__ import annotations
-from typing import List, Dict
+from typing import Dict, List, Optional
 from dataclasses import replace
-from razdel import sentenize
 import re
 
-from ...schemas.doc import TextBlock, Chunk, ChunkType
 from ...config.settings import settings
-from ...utils.ids import new_id
+from ...schemas.doc import TextBlock, Chunk
+from .strategies import Chunker, FixedSizeChunker, RecursiveChunker, SemanticChunker
 
-_WORD_RE = re.compile(r"\w+", flags=re.UNICODE)
+#разметка иерархии секций
 _HEAD_NUM_RE = re.compile(r"^\s*(\d+(?:\.\d+)*)")
-
-def _words_count(s: str) -> int:
-    return len(_WORD_RE.findall(s))
+_MD_HASH_RE  = re.compile(r"^\s*#{1,6}\s*")
 
 def sectionize(blocks: List[TextBlock]) -> List[TextBlock]:
     """
-    Создает иерархический section_path на основе числовых заголовков "1", "1.1", ...
-    Не мутирует исходные блоки: возвращает новые
+    формирует section_path на основе числовых заголовков 
+        - сначала числовой префикс '1', '1.2', '2.3.4' (уровень по глубине номера)
+        - если числового префикса нет — используем markdown-уровень (#, ##, ###) из meta.heading_level
+    в path кладет очищенные заголовки без "#"
+    не изменяет исходные блоки - возвращает новые экземпляры
     """
     path: List[str] = []
     out: List[TextBlock] = []
     for b in blocks:
         if b.is_heading:
-            m = _HEAD_NUM_RE.match(b.text)
+            raw_text = b.text or ""
+            clean_title = _MD_HASH_RE.sub("", raw_text).strip()
+            level: Optional[int] = None
+            
+            m = _HEAD_NUM_RE.match(clean_title)
             if m:
                 level = m.group(1).count(".") + 1
+
+            if level is None:
+                meta = getattr(b, "meta", None)
+                if isinstance(meta, dict):
+                    hl = meta.get("heading_level")
+                    if isinstance(hl, int) and hl >= 1:
+                        level = hl
+            
+            if level is not None:
                 if len(path) >= level:
-                    path = path[:level-1]
-            path.append(b.text.strip())
+                    path = path[: level - 1]
+
+            path.append(clean_title or raw_text)
         out.append(replace(b, section_path=path[:]))
     return out
 
-def chunkize(blocks: List[TextBlock], base_meta: Dict) -> List[Chunk]:
-    """
-    Склейка предложений в окна [MIN..MAX] слов с overlap по предложениям
-    Заголовки идут отдельными чанками типа HEADING
-    """
-    chunks: List[Chunk] = []
-    cur_sents: List[str] = []
-    cur_words = 0
-    cur_meta: Dict = {}
+# роутер стратегий чанкования
+def build_chunker(strategy: Optional[str], params: Optional[Dict]) -> Chunker:
+    s = (strategy or settings.CHUNK_STRATEGY or "recursive").lower()
+    p = params or {}
 
-    def flush():
-        nonlocal cur_sents, cur_words, cur_meta
-        if cur_sents:
-            text = " ".join(cur_sents).strip()
-            if text:
-                chunks.append(Chunk(
-                    chunk_id=new_id(),
-                    text=text,
-                    meta=(cur_meta | base_meta),
-                ))
-        cur_sents, cur_words, cur_meta = [], 0, {}
+    if s == "fixed":
+        return FixedSizeChunker(
+            chunk_size_chars=p.get("chunk_size_chars", settings.FIXED_CHUNK_SIZE_CHARS),
+            overlap_chars=p.get("overlap_chars", settings.FIXED_CHUNK_OVERLAP_CHARS),
+        )
+    if s == "semantic":
+        return SemanticChunker(
+            sim_threshold=p.get("sim_threshold", settings.SEM_SIM_THRESHOLD),
+            sim_quantile=p.get("sim_quantile", settings.SEM_SIM_QUANTILE),
+            max_chars=p.get("max_chars", settings.SEM_MAX_CHARS),
+            overlap_sents=p.get("overlap_sents", settings.SEM_OVERLAP_SENTS),
+            embedder=p.get("embedder"),
+        )
+    # default — recursive
+    return RecursiveChunker(
+        limit_chars=p.get("limit_chars", settings.RECURSIVE_LIMIT_CHARS),
+        overlap_chars=p.get("overlap_chars", settings.RECURSIVE_OVERLAP_CHARS),
+        splits=p.get("splits", settings.RECURSIVE_SPLITS),
+    )
 
-    for b in blocks:
-        meta_here = {
-            "page_from": b.page,
-            "page_to": None,
-            "section_path": b.section_path,
-            "chunk_type": ChunkType.HEADING.value if b.is_heading else ChunkType.TEXT.value,
-        }
-
-        if b.is_heading:
-            flush()
-            chunks.append(Chunk(
-                chunk_id=new_id(),
-                text=b.text.strip(),
-                meta=(base_meta | meta_here),
-            ))
-            continue
-
-        sents = [s.text for s in sentenize(b.text)]
-        for s in sents:
-            w = _words_count(s)
-            if cur_sents and (cur_words + w > settings.MAX_WORDS_PER_CHUNK):
-                flush()
-                # overlap — последние K предложений
-                if settings.CHUNK_OVERLAP_SENTENCES > 0:
-                    cur_sents = cur_sents[-settings.CHUNK_OVERLAP_SENTENCES:]
-                    cur_words = _words_count(" ".join(cur_sents))
-            cur_sents.append(s)
-            cur_words += w
-            cur_meta = meta_here
-
-    flush()
-    return chunks
+def chunkize(blocks: List[TextBlock], base_meta: Dict,
+             *, strategy: Optional[str] = None, params: Optional[Dict] = None) -> List[Chunk]:
+    chunker = build_chunker(strategy, params)
+    return chunker.chunkize(blocks, base_meta)

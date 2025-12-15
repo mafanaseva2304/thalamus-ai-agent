@@ -40,7 +40,7 @@ def test_iter_doc_chunks_ok(tmp_path: Path):
     # порядок не гарантируем, но оба second должны совпасть после каноникализации
     cids = {o.id for o in out}
     assert cid2 in cids and cid3 in cids
-    assert cid2 == cid3  # одинаковые тексты после каноникализации → одинаковый id
+    assert cid2 == cid3  # одинаковые тексты после каноникализации -> одинаковый id
 
 def test_iter_doc_chunks_missing_file(tmp_path: Path):
     with pytest.raises(FileNotFoundError):

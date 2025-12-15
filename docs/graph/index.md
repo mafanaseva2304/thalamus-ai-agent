@@ -1,26 +1,89 @@
-# Модуль графа (thalamus.graph)
+# thalamus.graph
 
-Цель: хранить и использовать **структуру связей** между сущностями базы знаний — активами/узлами, моделями, документами, площадками, версиями и т. п. 
-Граф работает поверх простых интерфейсов и может жить:
-- в памяти (быстрые тесты/прототипы),
-- в локальном parquet-хранилище (CI/дешёвая персистентность),
-- в сторонних граф/вектор-сторах (адаптеры можно дописывать)
+`thalamus.graph` — слой предметного графа, который позволяет:
+- хранить сущности (узлы) и связи (ребра) между ними;
+- ограничивать допустимые типы узлов/связей профилем (`Profile`);
+- выполнять типовые обходы графа через интерфейс `GraphQuery`;
+- строить граф из ingestion-метаданных (`upsert_from_ingest_meta`)
 
-## Для чего применять
-- дедупликация документов и консолидация ссылок;
-- навигационное сужение поиска (по активу/сайту);
-- версии/локали документов (SUPERSEDES, TRANSLATES);
-- построение «контекстных подграфов» для LLM
+## Основные понятия
 
-## Ключевые идеи
-- **Схема** задается *профилем* (`profiles/*.yml`): допустимые типы узлов и ребер
-- **Универсальные типы:** `Asset`, `Model`, `Document`, `Site`. Доменные роли — в `Node.props` (например, `{"kind":"PAK"}`)
-- **Энфорсмент профиля** по опции `THALAMUS_GRAPH_ENFORCE=1` — библиотека проверяет, что добавляемые ребра разрешены профилем
-- **Настраиваемость:** проект может подменить профиль (`THALAMUS_GRAPH_PROFILE=/path/to/your.yml`) и правила канонизации ID
+- **Node** — узел графа: `(type, id, props)`
+- **Edge** — ребро: `(src_type, src_id) -[rel]-> (dst_type, dst_id)`, плюс `props`
+- **Profile** — декларативное описание допустимых типов узлов и связей (YAML)
+- **GraphStore** — хранилище графа (upsert/итераторы)
+- **GraphQuery** — интерфейс запросов к графу (neighbors/traverse/subgraph)
+- **PathSpec** — спецификация пути обхода (seed_type + список шагов `Step`)
 
-## Быстрые ссылки
-- [API](./api.md)
-- [Профили](./profiles.md)
-- [Концепции](./concepts.md)
-- [Быстрый старт](./quickstart.md)
-- [Рецепты](./recipes.md)
+## Быстрый старт
+
+### 1 Активировать профиль (опционально)
+
+По умолчанию загружается `profiles/core.yml`  
+Чтобы использовать кастомный профиль — задайте переменную окружения:
+
+- `THALAMUS_GRAPH_PROFILE=/path/to/profile.yml`
+
+Или установите профиль программно:
+
+```python
+from thalamus.graph.profile import set_active_profile, load_profile_from_path
+
+set_active_profile(load_profile_from_path("/path/to/profile.yml"))
+```
+
+### 2 Создать GraphStore
+
+```python
+from thalamus.graph.factory import make_graph_store
+
+store = make_graph_store("memory")
+# или
+store = make_graph_store("parquet", base_dir=".graph")
+# или
+store = make_graph_store("weaviate", url="http://localhost:8080")
+```
+
+Либо через `make_default_graph_store()` и ENV, см. `docs/graph/factory.md`
+
+### 3 Заполнить граф из ingestion-меты
+
+```python
+from thalamus.graph.ops import upsert_from_ingest_meta
+
+meta = {
+  "asset_id": "QR-116",
+  "asset_kind": "PAK",
+  "site_id": "GFU2",
+  "site_name": "ГФУ-2",
+  "model_id": "modcon:mod-1022",
+  "vendor": "modcon",
+  "model_name": "MOD-1022",
+  "doc_id": "doc_8826b317f1040f6b",
+  "doc_title": "86391-22",
+  "lang": "ru",
+}
+
+upsert_from_ingest_meta(meta, store)
+```
+
+### 4 Делать обходы
+
+`GraphStore` отвечает за хранение, а `GraphQuery` — за запросы
+Конкретная реализация `GraphQuery` определяется backend’ом
+
+Для типовой задачи “получить документы по списку активов” можно использовать `documents_for_assets()`
+
+---
+
+## документация
+
+- `docs/graph/index.md` — общий обзор и навигация
+- `docs/graph/schema.md` — типы `Node`/`Edge`
+- `docs/graph/interfaces.md` — `GraphStore`/`GraphQuery`/`PathSpec`
+- `docs/graph/profile.md` — профили и правила разрешенных связей
+- `docs/graph/profile_core.md` — профиль по умолчанию (`profiles/core.yml`)
+- `docs/graph/ids.md` — канонизация идентификаторов
+- `docs/graph/ops.md` — построение графа из ingestion-меты
+- `docs/graph/queries.md` — готовые построители путей и helper-обходы
+- `docs/graph/factory.md` — создание store по backend’у/ENV

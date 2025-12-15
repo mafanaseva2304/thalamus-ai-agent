@@ -37,7 +37,7 @@ class Profile:
         return cls(nodes=nodes, relations=rels)
 
     def allows(self, *, rel: str, direction: str, src_type: str, dst_type: str) -> bool:
-        """Проверка: разрешён ли rel между src_type и dst_type в данном направлении."""
+        """Проверка: разрешен ли rel между src_type и dst_type в данном направлении."""
         for spec in self.relations:
             if spec.name != rel:
                 continue

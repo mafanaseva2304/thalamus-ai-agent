@@ -8,17 +8,21 @@ version = "0.1.0"
 description = "Library for building RAG assistants: processing, ingest, retrieval, LLM, pipelines"
 readme = "README.md"
 requires-python = ">=3.10,<4.0"
-license = { text = "MIT" }
+license = "MIT"
 authors = [{ name = "Thalamus Team" }]
 
+# Базовое ядро, которое почти везде используется
 dependencies = [
   "requests>=2.31",
   "aiohttp>=3.9",
+  "pydantic>=2.7",
+  "pydantic-settings>=2.4",
+  "typing-extensions>=4.9",
+  "blake3>=0.4.1",
 ]
 
-# опциональные компоненты — подключаются по мере нужды в проекте-ассистенте
 [project.optional-dependencies]
-# база - ядро парсинга; нормализации текста
+# Обработка и разбор документации, OCR, нормализация текста
 processing = [
   "python-docx>=1.0",
   "pymupdf>=1.24",          # fitz
@@ -31,42 +35,52 @@ processing = [
   "rapidfuzz>=3.9",
   "pandas>=2.0",
   "pyarrow>=14.0.0",
-  "docling>=2.0.0",
+  "docling>=2.50.0",
 ]
 
-# векторный поиск; эмбеддинги (без явной установки torch;)
+# Векторный поиск; эмбеддинги (без явной установки torch)
 retrieval = [
   "sentence-transformers>=3.0",
   "numpy>=1.26",
   "tqdm>=4.66",
 ]
 
-# реранкер (CrossEncoder)
+# Реранкер (CrossEncoder на sentence-transformers)
 reranker = [
   "sentence-transformers>=3.0",
 ]
 
-# Векторные стора
-chroma = ["chromadb>=0.5.5"]
-qdrant = ["qdrant-client>=1.9"]
-weaviate = ["weaviate-client>=4.6"]
+# Мультимодальное ядро (open_clip и т.п.)
+mm = [
+  "open-clip-torch>=3.0.0",
+]
 
-# граф (Parquet backend + YAML-профили)
+# LLM / transformers (если используешь HuggingFace)
+generation = [
+  "transformers>=4.41.0",
+]
+
+# Векторные стора
+chroma = ["chromadb>=1.2.0"]
+qdrant = ["qdrant-client>=1.9"]
+weaviate = ["weaviate-client>=4.18"]
+
+# Граф (Parquet backend + YAML-профили)
 graph = [
   "pandas>=2.0",
   "pyarrow>=14.0.0",
-  #альтернатива: "fastparquet>=2024.2.0",
   "filelock>=3.13",
   "PyYAML>=6.0",
 ]
 
-#сводные наборы
+# Сводные наборы стораджей
 vectorstores = [
-  "chromadb>=0.5.5",
+  "chromadb>=1.2.0",
   "qdrant-client>=1.9",
-  "weaviate-client>=4.6",
+  "weaviate-client>=4.18",
 ]
 
+# полный набор (без torch)
 full = [
   # processing
   "python-docx>=1.0",
@@ -80,7 +94,7 @@ full = [
   "rapidfuzz>=3.9",
   "pandas>=2.0",
   "pyarrow>=14.0.0",
-  "docling>=2.0.0",
+  "docling>=2.50.0",
 
   # retrieval/reranker
   "sentence-transformers>=3.0",
@@ -88,13 +102,17 @@ full = [
   "tqdm>=4.66",
 
   # vectorstores
-  "chromadb>=0.5.5",
+  "chromadb>=1.2.0",
   "qdrant-client>=1.9",
-  "weaviate-client>=4.6",
+  "weaviate-client>=4.18",
 
   # graph
   "filelock>=3.13",
   "PyYAML>=6.0",
+
+  # mm + generation
+  "open-clip-torch>=3.0.0",
+  "transformers>=4.41.0",
 ]
 
 # Инструменты разработки
@@ -130,5 +148,3 @@ ignore = ["E501"]
 [tool.black]
 line-length = 100
 target-version = ["py310"]
-
-

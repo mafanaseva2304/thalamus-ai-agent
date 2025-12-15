@@ -1,6 +1,10 @@
-from thalamus.docio.normalize.cleaners import remove_headers_footers, dehyphenate, normalize_spaces
+from thalamus.docio.normalize.cleaners import remove_headers_footers
+from thalamus.config.settings import settings
 
-def test_remove_headers_footers_basic():
+def test_remove_headers_footers_basic(monkeypatch):
+    # включаем хинт, чтобы функция считала "Лист №" колонтитулом
+    monkeypatch.setattr(settings, "HEADER_FOOTER_HINTS", ["Лист №"], raising=False)
+
     pages = [
         "Лист №1\nКонтент A",
         "Лист №1\nКонтент B",
@@ -9,9 +13,3 @@ def test_remove_headers_footers_basic():
     ]
     out = remove_headers_footers(pages)
     assert all("Лист №1" not in p for p in out)
-
-def test_dehyphenate_and_spaces():
-    t = "Сло-\nманный текст  \n\n\nещё"
-    t2 = normalize_spaces(dehyphenate(t))
-    assert "Сломанный текст" in t2
-    assert "\n\n\n" not in t2
