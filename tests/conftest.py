@@ -9,7 +9,7 @@ def sample_blocks():
         TextBlock(page=1, text="1 Общие положения", is_heading=True),
         TextBlock(page=1, text="Абзац один. Абзац два.", is_heading=False),
         TextBlock(page=2, text="1.1 Термины и определения", is_heading=True),
-        TextBlock(page=2, text="Ещё абзац.", is_heading=False),
+        TextBlock(page=2, text="Еще абзац.", is_heading=False),
     ]
 
 @pytest.fixture
@@ -19,7 +19,7 @@ def sample_parse_result(sample_blocks):
 @pytest.fixture
 def tmp_doc_txt(tmp_path: Path) -> Path:
     p = tmp_path / "doc.txt"
-    p.write_text("Заголовок\n\nТекстовый блок.\n\nЕщё блок.", encoding="utf-8")
+    p.write_text("Заголовок\n\nТекстовый блок.\n\nЕще блок.", encoding="utf-8")
     return p
 
 @pytest.fixture

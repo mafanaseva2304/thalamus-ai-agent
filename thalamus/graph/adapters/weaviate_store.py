@@ -40,7 +40,7 @@ class WeaviateGraphStore(GraphStore, GraphQuery):
       - node_class:  коллекция узлов
         поля: type (TEXT), id (TEXT), props_json (TEXT)
 
-      - edge_class:  коллекция рёбер
+      - edge_class:  коллекция ребер
         поля: src_type, src_id, rel, dst_type, dst_id, props_json (TEXT)
 
     векторизация отключена (vectorizer = none)
@@ -290,7 +290,7 @@ class WeaviateGraphStore(GraphStore, GraphQuery):
                     continue
                 vals.append(str(e.dst_id))
         else:
-            # "in": идём от dst к src
+            # "in": идем от dst к src
             for e in all_edges:
                 if e.dst_type != src_type:
                     continue

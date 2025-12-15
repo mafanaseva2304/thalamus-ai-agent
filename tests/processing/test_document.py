@@ -38,7 +38,7 @@ def test_rebuild_blocks_from_pages_applies_normalizers(monkeypatch):
     pages_order = [1, 2]
     pages_texts = [
         "ЗАГОЛОВОК\n\nСо-\nпли  \n  и   текст",    # два абзаца: "заголовок", "сопли и текст"
-        "ещё абзац",                               # один абзац
+        "еще абзац",                               # один абзац
     ]
 
     blocks = docmod._rebuild_blocks_from_pages(pages_order, pages_texts)
@@ -46,7 +46,7 @@ def test_rebuild_blocks_from_pages_applies_normalizers(monkeypatch):
     assert [b.page for b in blocks] == [1, 1, 2]
     assert blocks[0].text == "заголовок"
     assert blocks[1].text == "сопли и текст"
-    assert blocks[2].text == "ещё абзац"
+    assert blocks[2].text == "еще абзац"
     assert all(b.is_heading is False for b in blocks)
 
 

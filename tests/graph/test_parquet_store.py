@@ -14,7 +14,7 @@ def test_parquet_upsert_merge_and_canonize(tmp_path: Path):
     g.upsert_node(Node("Asset","GFU2_PAK01", {"k2":2}))  # мердж в тот же узел после канонизации
     assets = list(g.iter_nodes("Asset"))
     assert len(assets) == 1
-    assert assets[0].id == "GFU2PAK01"  # дефисы/нижние подчёркивания выкинуты
+    assert assets[0].id == "GFU2PAK01"  # дефисы/нижние подчеркивания выкинуты
     assert assets[0].props == {"k1":1, "k2":2}
 
     # Model/Document не канонизируются (оставляем как есть)
