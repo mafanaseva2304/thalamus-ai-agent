@@ -103,5 +103,5 @@ hits = retr.search_mm("как выбрать режим работы?", top_k=8,
 
 ## Where-фильтры
 
-Все методы принимают `where: Optional[Dict[str, Any]]` и передают его в стор. Формат фильтра зависит от реализации `VectorStore` (Weaviate/Qdrant/Chroma могут различаться), поэтому `Retriever` трактует `where` как словарь
+Все методы принимают `where: Optional[Dict[str, Any]]` и передают его в стор. Формат фильтра зависит от реализации `VectorStore` (Weaviate/Qdrant/Chroma могут различаться), поэтому `Retriever` трактует `where` как opaque-словарь
 
