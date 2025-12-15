@@ -1,0 +1,40 @@
+# Настройки `THALAMUS_*`, влияющие на processing
+
+Processing использует `thalamus.config.settings.settings`
+
+---
+
+## Пути вывода
+
+- `THALAMUS_OUT_DIR` -> `settings.OUT_DIR`
+
+---
+
+## OCR
+
+- `THALAMUS_OCR_LANG` -> `settings.OCR_LANG`
+
+---
+
+## Заголовки
+
+- `THALAMUS_USE_HEADINGS` -> `settings.USE_HEADINGS`
+- `THALAMUS_HEADING_PATTERNS` -> `settings.HEADING_PATTERNS`
+
+---
+
+## Колонтитулы
+
+- `THALAMUS_CLEAN_HEADERS_FOOTERS` -> `settings.CLEAN_HEADERS_FOOTERS`
+- `THALAMUS_HEADER_FOOTER_HINTS` -> `settings.HEADER_FOOTER_HINTS`
+
+---
+
+## Чанкинг
+
+- `THALAMUS_CHUNK_STRATEGY` -> `settings.CHUNK_STRATEGY`
+
+И параметры под стратегии:
+- `THALAMUS_FIXED_CHUNK_SIZE_CHARS`, `THALAMUS_FIXED_CHUNK_OVERLAP_CHARS`
+- `THALAMUS_RECURSIVE_LIMIT_CHARS`, `THALAMUS_RECURSIVE_OVERLAP_CHARS`, `THALAMUS_RECURSIVE_SPLITS`
+- `THALAMUS_SEM_SIM_THRESHOLD`, `THALAMUS_SEM_SIM_QUANTILE`, `THALAMUS_SEM_MAX_CHARS`, `THALAMUS_SEM_OVERLAP_SENTS`
