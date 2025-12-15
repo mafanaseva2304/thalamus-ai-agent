@@ -1,22 +1,43 @@
-# OCR
+# OCR (`thalamus.docio.ocr`)
 
-Есть два уровня:
-1) **Пред-OCR PDF** через `ocrmypdf` — создает PDF со слоем текста
-    Используется опционально внутри `process_document(pre_ocr=True)`:
-    ```python
-    from thalamus.docio.ocr.ocrmypdf import make_searchable_pdf
-    searchable = make_searchable_pdf("/path/doc.pdf", lang="rus+eng")
-    ```
+OCR здесь не используется напрямую для полного считывания документа, делает PDF **поисковым**, добавляя текстовый слой
 
-2) **Страничный OCR** для пустых страниц FitZ-ридера — `TesseractOcrEngine`:
-    ```python
-    from thalamus.docio.ocr.engines import TesseractOcrEngine
-    from thalamus.docio.readers.pdf_fitz import FitZReader
+Файл: `thalamus/docio/ocr/ocrmypdf.py`
 
-    ocr = TesseractOcrEngine(lang="rus+eng", dpi=300)
-    reader = FitZReader(ocr=ocr)
-    ```
+---
 
-Зависимости:
-* `ocrmypdf` — системная утилита (ставится вне pip), запускается через subprocess
-* `pytesseract` и `tesseract-ocr` — для постраничного распознавания (нужны bin и языковые пакеты)
+## `make_searchable_pdf(src_pdf, lang="rus+eng")`
+
+```python
+from thalamus.docio.ocr.ocrmypdf import make_searchable_pdf
+
+out_pdf = make_searchable_pdf("scan.pdf", lang="rus+eng")
+```
+
+Поведение:
+- проверяет, что файл существует
+- создает временную директорию `tempfile.mkdtemp(prefix="ocrpdf_")`
+- запускает CLI `ocrmypdf` с опциями:
+  - `--language <lang>`
+  - `--rotate-pages`
+  - `--deskew`
+  - `--clean-final`
+  - `--optimize 3`
+  - `--skip-text` (не трогать страницы, где текстовый слой уже есть)
+- возвращает путь к файлу `*.searchable.pdf` в temp-директории
+
+---
+
+## Требования и окружение
+
+Нужны:
+- установленный `ocrmypdf` (как CLI)
+- системные зависимости `ocrmypdf` (часто: tesseract, ghostscript и т.д.)
+
+---
+
+## Как обычно используется в пайплайне
+
+Типичный сценарий:
+1) Если PDF — скан: `make_searchable_pdf()`
+2) Затем уже вызывать PdfReader на полученном файле (в `thalamus.processing`)

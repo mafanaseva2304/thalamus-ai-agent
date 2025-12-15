@@ -1,62 +1,101 @@
-# Readers: парсинг документов (`thalamus.docio.readers`)
+# Readers (`thalamus.docio.readers`)
 
-Из коробки доступны:
-- **DoclingReader** — PDF → структурированная модель Docling + экспорт Markdown + извлечение таблиц через Docling
-- **FitZReader** — PDF через PyMuPDF (текст), таблицы эвристикой через `pdfplumber`. Может использовать OCR-движок по странице
-- **MarkdownReader** — `.md`/`.markdown`
-- **TextReader** — `.txt`
-- **DocxReader** — `.docx`
+Readers — это адаптеры источника -> `ParseResult`
 
-Базовый контракт:
+---
+
+## Интерфейс `Reader`
+
+Файл: `thalamus/docio/readers/base.py`
+
 ```python
-class Reader(Protocol):
+class Reader(ABC):
     name: str
     def can_handle(self, path: str) -> bool: ...
-    def parse(self, path: str) -> Optional[ParseResult]: ...
+    def parse(self, path: str) -> ParseResult | None: ...
 ```
-где `ParseResult` содержит `text_blocks: List[TextBlock]`, `tables: List[TableBlock]` (и в будущем — медиа/формулы)
 
-## Получение стандартной цепочки
+- `can_handle(path)` проверка расширения
+- `parse(path)` должен:
+  - прочитать файл,
+  - распарсить в блоки,
+  - вернуть `ParseResult` или `None` при ошибке
+
+---
+
+## `TextReader` (plain `.txt`)
+
+Файл: `thalamus/docio/readers/text_md.py`
+
+Поведение:
+- читает файл `utf-8` (`errors="ignore"`)
+- режет на параграфы по пустым строкам (`_split_paragraphs`)
+- возвращает `TextBlock(page=1, is_heading=False, meta={"para_idx": i})` для каждого параграфа
+
+Ограничения:
+- заголовки не выделяются (это осознанно: plain text без структуры)
+
+---
+
+## `MarkdownReader` (`.md`, `.markdown`)
+
+Файл: `thalamus/docio/readers/text_md.py`
+
+### Какие элементы извлекаются
+`MarkdownReader` извлекает несколько модальностей **из одного текста**:
+
+1) **Формулы**
+- display: `$$ ... $$` -> `FormulaBlock(latex=...)`
+- inline: `$ ... $` -> `FormulaBlock(latex=...)`
+
+2) **Изображения**
+- `![alt](url)` -> `ImageBlock(uri=url, caption=alt or None)`
+
+3) **Таблицы**
+- простой парсер markdown-таблиц -> `TableBlock(data=2D list[str])`
+
+4) **Заголовки**
+- `# ...` -> `TextBlock(is_heading=True, meta={"heading_level": level})`
+
+5) **Обычный текст**
+- все остальное -> `TextBlock(is_heading=False)`
+
+### Порядок обработки важен
+Reader проходит по параграфам и в каждом параграфе:
+- сначала ищет формулы,
+- затем изображения,
+- затем таблицы,
+- затем заголовки/текстовый блок
+
+Это значит:
+- один и тот же параграф может породить **и** `FormulaBlock`, **и** `ImageBlock`, **и** `TextBlock`.
+- таблица определяется, только если “параграф” целиком выглядит как markdown-таблица.
+
+**Секционирование** делается отдельной функцией `sectionize()` после чтения (см. `docio.chunk`)
+
+---
+
+## Как добавить свой Reader
+
+### Минимальный шаблон
 
 ```python
-from thalamus.docio.readers import get_readers
-readers = get_readers(order="docling_then_fitz")  # или "fitz_then_docling"
-for r in readers:
-    if r.can_handle(path):
-        res = r.parse(path)
-        if res:
-            break
+from dataclasses import dataclass
+from thalamus.docio.readers.base import Reader
+from thalamus.schemas.doc import ParseResult, TextBlock
+
+@dataclass
+class MyReader(Reader):
+    name: str = "my"
+
+    def can_handle(self, path: str) -> bool:
+        return path.lower().endswith(".myext")
+
+    def parse(self, path: str) -> ParseResult | None:
+        # 1) распарсить
+        # 2) собрать блоки
+        return ParseResult(text_blocks=[TextBlock(page=1, text="...", is_heading=False)])
 ```
 
-## Добавление своего ридера (фабрика)
+---
 
-Рекомендуемый способ — зарегистрировать фабрику, которая вернет настроенный экземпляр:
-
-```python
-from thalamus.docio.readers import register_reader_factory, get_readers
-from my_project.readers import JsonReader
-
-register_reader_factory(lambda: JsonReader(config=...))
-readers = get_readers()  # ваш ридер будет добавлен в конец цепочки
-```
-
-## Только свои ридеры
-
-Если нужно использовать только кастомные ридеры:
-```python
-from thalamus.docio.readers import register_reader_factory, get_readers
-register_reader_factory(lambda: MyReader(...))
-custom_only = get_readers(include_default=False)
-```
-Или передайте конкретные инстансы напрямую в process_document(readers=[...]) — это обойдет реестр и дефолтную цепочку
-
-## Контракт Reader
-
-Любой ридер должен реализовать:
-```python
-class Reader(Protocol):
-    name: str
-    def can_handle(self, path: str) -> bool: ...
-    def parse(self, path: str) -> Optional[ParseResult]: ...
-```
-Где `ParseResult` — список `TextBlock` и `TableBlock` и др.

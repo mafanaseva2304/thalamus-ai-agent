@@ -1,64 +1,82 @@
-# Настройки (`thalamus.config.settings`)
+# Настройки `docio` (`thalamus.config.settings`)
 
-Все поля читаются через `pydantic-settings` и могут быть переопределены **переменными окружения** с префиксом `THALAMUS_`.
+Файл: `thalamus/config/settings.py`  
+Настройки читаются через `pydantic_settings.BaseSettings` с префиксом `THALAMUS_`.
 
-```python
-from thalamus.config.settings import settings
+---
 
-# примеры чтения
-print(settings.MIN_WORDS_PER_CHUNK)   # 120
-print(settings.HEADING_PATTERNS)      # [...]
-print(settings.USE_HEADINGS)
-print(settings.CHUNK_STRATEGY)
-```
+## Как задавать значения
 
-## Поля
+- простые типы: `THALAMUS_USE_HEADINGS=false`
+- списки (`List[str]`) в окружении обычно задаются JSON-строкой:
+  - `THALAMUS_RECURSIVE_SPLITS='["\\n\\n", "\\n", " "]'`
 
-### OCR
-* `OCR_LANG: str = "rus+eng"` — OCR (Tesseract/ocrmypdf)
-* `OCR_DPI: int = 300` — DPI для растрирования PDF-страниц (при OCR в `FitZReader`)
+---
 
-### Обнаружение заголовков и колонтитулы
-* `USE_HEADINGS: bool = True` — включать маркировку заголовков
-*  `HEADING_PATTERNS: List[str] = []` — список регэкспов для заголовков (компилируются динамически при обработке)
-    Примеры: `^#\s`, `^\s*\d+(?:\.\d+)*\s`, `^Глава\b`, `^(Введение|Заключение)\b`
-* `CLEAN_HEADERS_FOOTERS: bool = True` — включать эвристику удаления колонтитулов
-* `HEADER_FOOTER_HINTS: List[str] = []` — подсказки для эвристики (строки, встречающиеся в колонтитулах)
-Если оставить пустым — удаление колонтитулов отключено
+## OCR
 
-### Стратегии чанкинга
-* `CHUNK_STRATEGY: Literal["fixed","recursive","semantic"] = "recursive"`
-* **Fixed**:
-    * `FIXED_CHUNK_SIZE_CHARS: int = 1200`
-    * `FIXED_CHUNK_OVERLAP_CHARS: int = 120`
-* **Recursive**:
-    * `RECURSIVE_LIMIT_CHARS: int = 1200`
-    * `RECURSIVE_OVERLAP_CHARS: int = 120`
-    * `RECURSIVE_SPLITS: List[str] = ["\n\n", "\n", " "]` — каскад    разделителей (параграф->строка->слово)
-* **Semantic (TODO)**:
-    * `SEM_SENT_EMB_MODEL: Optional[str] = None`
-    * `SEM_SIM_THRESHOLD: Optional[float] = None`
-    * `SEM_SIM_QUANTILE: Optional[float] = 0.85`
-    * `SEM_MAX_CHARS: int = 1200`
-    * `SEM_OVERLAP_SENTS: int = 1`
+- `OCR_LANG: str = "rus+eng"`
+- `OCR_DPI: int = 300`
 
-### Прочее
-* `OUT_DIR: Path = Path("out")` — базовый выходной каталог
+**Замечание:** текущая функция `make_searchable_pdf()` принимает `lang` параметром и **не использует `OCR_DPI`**. **Будет реализовано к следующей версии**
 
-## Переопределение через ENV
+---
+
+## Заголовки/колонтитулы
+
+- `USE_HEADINGS: bool = True` — использовать ли заголовки при обработке (как правило, да)
+- `CLEAN_HEADERS_FOOTERS: bool = False` — удалять ли колонтитулы (эвристически)
+
+Подсказки:
+- `HEADING_PATTERNS: List[str]` — дополнительная логика поиска заголовков
+- `HEADER_FOOTER_HINTS: List[str]` — подсказки для `remove_headers_footers()`:
+  строки считаются шумом, если они часто встречаются и содержат один из hints.
+
+---
+
+## Стратегия чанкинга
+
+- `CHUNK_STRATEGY: Literal["fixed","recursive","semantic"] = "recursive"`
+
+### Параметры `fixed`
+
+- `FIXED_CHUNK_SIZE_CHARS: int = 1200`
+- `FIXED_CHUNK_OVERLAP_CHARS: int = 120`
+
+### Параметры `recursive`
+
+- `RECURSIVE_LIMIT_CHARS: int = 1200`
+- `RECURSIVE_OVERLAP_CHARS: int = 120`
+- `RECURSIVE_SPLITS: List[str] = ["\n\n", "\n", " "]`
+
+### Параметры `semantic` (пока TODO)
+
+- `SEM_SENT_EMB_MODEL: str | None`
+- `SEM_SIM_THRESHOLD: float | None`
+- `SEM_SIM_QUANTILE: float = 0.85`
+- `SEM_MAX_CHARS: int = 1200`
+- `SEM_OVERLAP_SENTS: int = 1`
+
+---
+
+## Выходной каталог
+
+- `OUT_DIR: Path = Path("out")`
+
+---
+
+## Примеры env
+
 ```bash
-export THALAMUS_USE_HEADINGS=true
-export THALAMUS_HEADING_PATTERNS='["^#\\s","^\\\\s*\\\\d+(?:\\\\.\\\\d+)*\\\\s","^Глава\\\\b"]'
+# включить очистку колонтитулов + задать подсказки
 export THALAMUS_CLEAN_HEADERS_FOOTERS=true
-export THALAMUS_HEADER_FOOTER_HINTS='["ВНИИМС","УТВЕРЖДЕНО","Лист №","Регистрационный №"]'
+export THALAMUS_HEADER_FOOTER_HINTS='["ООО", "Confidential", "Стр."]'
 
-export THALAMUS_CHUNK_STRATEGY=recursive
-export THALAMUS_RECURSIVE_LIMIT_CHARS=1400
-export THALAMUS_RECURSIVE_OVERLAP_CHARS=140
-export THALAMUS_RECURSIVE_SPLITS='["\\n\\n","\\n"," "]'
-# или:
+# fixed чанкинг
 export THALAMUS_CHUNK_STRATEGY=fixed
-export THALAMUS_FIXED_CHUNK_SIZE_CHARS=1500
-export THALAMUS_FIXED_CHUNK_OVERLAP_CHARS=200
-```
+export THALAMUS_FIXED_CHUNK_SIZE_CHARS=1400
+export THALAMUS_FIXED_CHUNK_OVERLAP_CHARS=150
 
+# recursive сплиты
+export THALAMUS_RECURSIVE_SPLITS='["\\n\\n", "\\n", " "]'
+```

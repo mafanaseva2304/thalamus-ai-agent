@@ -1,83 +1,134 @@
+# Chunking (`thalamus.docio.chunk`)
 
-# Секционирование и чанкинг (`thalamus.docio.chunk.chunkers`)
+Чанкинг превращает список `TextBlock` в список `Chunk` с метаданными:
+- страницы (`page_from/page_to`),
+- секции (`section_path`),
+- тип чанка (`chunk_type`),
+- модальность (`modality="text"`),
+- источники (`source_block_ids`).
 
-Модуль реализует два ключевых шага:
+Файлы:
+- `thalamus/docio/chunk/chunkers.py` — `sectionize`, `build_chunker`, `chunkize`
+- `thalamus/docio/chunk/strategies.py` — реализации стратегий
 
-## 1 `sectionize(blocks: List[TextBlock]) -> List[TextBlock]`
+---
 
-Формирует `section_path` для каждого `TextBlock` на основе **ранее помеченных** заголовков (`TextBlock.is_heading=True`) 
-Поддерживается иерархия из числовых заголовков вида `1`, `1.1`, `2.3.4`
-Если заголовок без нумерации — его текст добавляется как следующий уровень текущего пути
-Функция **не мутирует** исходные блоки — возвращает новые `TextBlock` с заполненным `section_path: List[str]`
+## 1 `sectionize(blocks)`
 
-Пример:
-```python
-from thalamus.schemas.doc import TextBlock
-from thalamus.docio.chunk.chunkers import sectionize
+Назначает `section_path` всем `TextBlock` на основе заголовков (`is_heading=True`)
 
-blocks = [
-  TextBlock(page=1, text="1 Введение", is_heading=True),
-  TextBlock(page=1, text="Общее описание", is_heading=False),
-  TextBlock(page=1, text="1.1 Определения", is_heading=True),
-]
-out = sectionize(blocks)
-assert out[1].section_path == ["1 Введение"]
-assert out[2].section_path == ["1 Введение","1.1 Определения"]
-```
-Пометка, что «строка — заголовок», делается в пайплайне `process_document()` через `settings.USE_HEADINGS` и `settings.HEADING_PATTERNS`
+Правила уровня:
+1) сначала пытается извлечь числовой префикс (`1`, `1.2`, `2.3.4`) — уровень = глубина номера,
+2) если нет — берет `meta["heading_level"]` (из markdown `#`, `##`, …)
 
-## 2 `chunkize(blocks: List[TextBlock], base_meta: Dict, *, strategy: Optional[str]=None, params: Optional[Dict]=None) -> List[Chunk]`
+Заголовок чистится от `#` через regex
 
-Стратегия по умолчанию берётся из `settings.CHUNK_STRATEGY`. 
-Доступно:
-**A. Fixed-size (символьные окна)**
-* Класс: `FixedSizeChunker`
-* Параметры: `chunk_size_chars`, `overlap_chars`
-* Каждый параграф режется на «куски» заданной длины с перекрытием
-* Заголовки (`is_heading=True`) становятся отдельными чанками с `chunk_type="HEADING"`
+**Важно:** функция не мутирует блоки, а возвращает новые через `dataclasses.replace`
 
-```python
-chunks = chunkize(
-  sectionize(blocks),
-  base_meta={"doc_title": "Manual", "lang": "ru"},
-  strategy="fixed",
-  params={"chunk_size_chars": 1400, "overlap_chars": 140},
-)
-```
+Побочный эффект дизайна:
+- если **нет** `is_heading=True` или `heading_level`, `section_path` останется пустым
+- если markdown-ридер кладет в `TextBlock.text` строку с `#`, нормально: `sectionize` ее чистит
 
-**B. Recursive (каскадные разделители)**
-* Класс: `RecursiveChunker`
-* Параметры: `limit_chars`, `overlap_chars`, `splits` (по умолчанию: `["\n\n", "\n", " "]`)
-* Для каждого параграфа пытаемся уложиться в лимит; если не получается, делим по очереди: параграф -> строка -> слово (или свои разделители)
+---
 
-```python
-chunks = chunkize(
-  sectionize(blocks),
-  base_meta={"doc_title": "Manual"},
-  strategy="recursive",
-  params={"limit_chars": 1200, "overlap_chars": 120, "splits": ["\n\n", "\n", " "]},
-)
-```
+## 2 `build_chunker(strategy, params)`
 
-**C. Semantic (TODO)**
-* Класс: `SemanticChunker`
-* План: разметка на предложения, эмбеддинги, слияние соседних предложений по косинусной близости (порог/квантиль), ограничение по `max_chars`, перекрытие `overlap_sents`
-* Параметры (пока не используются): `sem_sent_emb_model`, `sim_threshold`, `sim_quantile`, `max_chars`, `overlap_sents`
+Роутер стратегий:
+- `fixed` -> `FixedSizeChunker`
+- `recursive` -> `RecursiveChunker` (default)
+- `semantic` -> `SemanticChunker` (пока заглушка)
+
+Параметры берутся из:
+- `params`, если переданы,
+- иначе из `settings.*`
+
+---
+
+## 3 `chunkize(blocks, base_meta, *, strategy=None, params=None)`
+
+- собрать чанкера,
+- вызвать `chunker.chunkize(blocks, base_meta)`
+
+`base_meta` — ключевой объект: туда обычно кладут `doc_id`, доменные поля, источники и т.п.  
+Дальше стратегии подмешивают туда страницы/секции/тип чанка.
+
+---
+
+# Стратегии (`strategies.py`)
+
+## Общий контракт: `Chunker`
 
 ```python
-# TODO: будет активирован после реализации:
-chunks = chunkize(
-  sectionize(blocks),
-  base_meta={"doc_title": "Manual"},
-  strategy="semantic",
-  params={"sim_quantile": 0.9, "max_chars": 1200, "overlap_sents": 1}
-)
+class Chunker(Protocol):
+    def chunkize(self, blocks: list[TextBlock], base_meta: dict) -> list[Chunk]: ...
 ```
 
-**Метаданные каждого чанка**
-* `chunk_type: "HEADING"` или `"TEXT"` (заголовки всегда отдельным чанком)
-* `page_from`: номер страницы, откуда взят текст чанка
-* `section_path`: список заголовков от корня до текущего места
-* все поля из `base_meta`
-* `chunk_id` генерируется через `thalamus.utils.ids.new_id()` (стабильность/формат — настраивается реализацией)
+`_make_chunk()` создает `Chunk` и генерирует `chunk_id = new_id()`.
 
+---
+
+## `FixedSizeChunker`
+
+Параметры:
+- `chunk_size_chars`
+- `overlap_chars`
+
+Алгоритм:
+- заголовки (`is_heading=True`) всегда отдельными чанками (и разрывают буфер)
+- обычный текст режется по `chunk_size_chars` с overlap по символам
+- метаданные для каждого блока:
+  - `page_from/page_to`, `section_path`, `chunk_type`, `modality="text"`
+  - + поля из `TextBlock.meta` (если не конфликтуют)
+
+Плюсы:
+- простота и предсказуемый размер
+
+Минусы:
+- может резать смысл посередине,
+- overlap по символам иногда дает рваные границы
+- если много заголовков - получится дисбаланс по размерам чанков на ingest (!стоит следить) 
+
+---
+
+## `RecursiveChunker`
+
+Параметры:
+- `limit_chars`
+- `overlap_chars`
+- `splits` (например `["\n\n", "\n", " "]`)
+
+Ключевые свойства:
+1) заголовки всегда отдельным чанком,
+2) смена `section_path` -> принудительный flush без overlap (`force=True`),
+3) если блок слишком длинный — он дробится по `splits`,
+4) мягкий flush (`force=False`) оставляет хвост текста как overlap.
+
+### фича: `pending_heading_text`
+После чанка заголовка, первый текстовый чанк секции **один раз** префиксуется текстом заголовка
+Сделано для улучшения retrieval: первый чанк секции содержит “якорь” заголовка
+
+### Метаданные
+При flush формируется `meta`, где добавляется:
+- `page_from/page_to`
+- `section_path`
+- `modality="text"`
+- `source_block_ids` (список `block_id` блоков-источников)
+
+**Подводный камень:** если `TextBlock.block_id` не задан, в `source_block_ids` попадет `None`.  
+На практике стоит сделать `block_id` обязательным на стороне reader/processing.
+
+---
+
+## `SemanticChunker` (TODO)
+
+Сейчас бросает `NotImplementedError`
+
+---
+
+## Рекомендации по выбору стратегии
+
+- `fixed` — когда важен строгий размер или можно использовать для пилота
+- `recursive` (default) — обычно лучший компромисс для техдоков: хорошо обрабатывает секции и заголовки
+- `semantic` — имеет смысл только после реализации и стабильных эмбеддингов на уровне предложений
+
+См. `settings.md` для управления стратегиями через `THALAMUS_CHUNK_STRATEGY` и параметрами.
